@@ -398,7 +398,9 @@ static void report_from_last_session(const char *data)
     for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil])
         if (([f hasPrefix:@"crash-"] || ([f hasPrefix:@"hang-"] && ![f hasPrefix:@"hang-recovered-"])) && (!newest || [f compare:newest] == NSOrderedDescending)) newest = f;
     if (!newest || [newest compare:seen] != NSOrderedDescending) return;
+    BOOL first = ![[NSFileManager defaultManager] fileExistsAtPath:marker];   /* (the first start with this check: older reports were seen) */
     [newest writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (first) return;
     show_report_alert([newest hasPrefix:@"hang-"] ? @"Last time, The Sims stopped responding." : @"Last time, The Sims stopped unexpectedly.",
                       [dir stringByAppendingPathComponent:newest]);
 }
