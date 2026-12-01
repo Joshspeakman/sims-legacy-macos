@@ -376,7 +376,7 @@ void sims_screen(int test, int *w, int *h, int *dpi, double *scale, double *notc
 }
 @end
 
-static void show_report_alert(NSString *title, NSString *path)
+static void show_report_alert_plain(NSString *title, NSString *path)
 {
     NSAlert *al = [NSAlert new]; al.alertStyle = NSAlertStyleWarning; al.messageText = title;
     al.informativeText = [NSString stringWithFormat:@"A report was saved:\n%@\n\nIt says what the game was doing, so the problem can be found and fixed.", path];
@@ -384,13 +384,31 @@ static void show_report_alert(NSString *title, NSString *path)
     [NSApp activateIgnoringOtherApps:YES];
     if ([al runModal] == NSAlertFirstButtonReturn) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
 }
+#define CRASHLOG_GAME @"The Sims"
+#define CRASHLOG_REPO @"Joshspeakman/sims-legacy-macos"
+#define CRASHLOG_OPTIONS @[@"graphics", @"resolution", @"interface", @"shape", @"window", @"notch", @"frameRate"]
+#include "crash_log.m"   /* the crash log (launcher option "Keep a crash log"): show_report_alert */
+/* A report from the last session nobody has seen yet (a crash on a signal, or a hang the player had to force-quit):
+ * shown in the crash log when that option is on. */
+static void report_from_last_session(const char *data)
+{
+    NSString *dir = [NSString stringWithFormat:@"%s/CrashReports", data], *marker = [dir stringByAppendingPathComponent:@".last-shown"];
+    NSString *seen = [NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSString *newest = nil;
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil])
+        if (([f hasPrefix:@"crash-"] || ([f hasPrefix:@"hang-"] && ![f hasPrefix:@"hang-recovered-"])) && (!newest || [f compare:newest] == NSOrderedDescending)) newest = f;
+    if (!newest || [newest compare:seen] != NSOrderedDescending) return;
+    [newest writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    show_report_alert([newest hasPrefix:@"hang-"] ? @"Last time, The Sims stopped responding." : @"Last time, The Sims stopped unexpectedly.",
+                      [dir stringByAppendingPathComponent:newest]);
+}
 static void *game_thread(void *arg)
 {
     (void)arg; char msg[256];
     uint32_t code = w32_run(msg, sizeof msg);
     fprintf(stderr, "SimsNative: game ended: %s\n", msg);
     game_running = 0;
-    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : 0;
+    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : crashlog_unreported(msg);
     NSString *path = rp ? @(rp) : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (path && !test_mode) {
@@ -476,7 +494,7 @@ int main(int argc, char **argv)
         }
         w32_screen_scale = 1;
         init_keymap();
-        w32_crash_init(data, DS_BUILD); w32_crash_thread("macOS UI thread");
+        w32_crash_init(data, DS_BUILD); crashlog_init(data); w32_crash_thread("macOS UI thread");
         w32_registry_install(data);
         NSSetUncaughtExceptionHandler(on_objc_exception);
         if (test_mode) parse_script();
@@ -498,6 +516,7 @@ int main(int argc, char **argv)
         w32_relative_cursor(0);
         if (!vk_loader()) { fprintf(stderr, "SimsNative: no Vulkan (SIMS_MOLTENVK set to a library that couldn't be loaded?)\n"); return 1; }
         if (w32_prepare(exe, game, drive_c, overlay)) { fprintf(stderr, "SimsNative: cannot load %s\n", exe); return 1; }
+        if (!test_mode && crashlog_enabled(@(data))) report_from_last_session(data);   /* (the crash log; before it, none was shown) */
         [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *tm) { (void)tm; w32_crash_heartbeat(2); }];   /* UI thread alive */
         if (getenv("DS_EXIT_AFTER") && atof(getenv("DS_EXIT_AFTER")) > 0)                              /* tests: stop after so many seconds */
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(atof(getenv("DS_EXIT_AFTER")) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

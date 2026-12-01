@@ -16,6 +16,7 @@
 #import <AppKit/AppKit.h>
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
+#include "crash_log.h"
 
 // ---------------------------------------------------------------- settings
 typedef struct { NSString *value, *label, *note; } Choice;
@@ -87,7 +88,7 @@ static NSImage *ready(NSImage *img, CGFloat maxw)
  * frame with a plumbob over it, the menus' blue panels and a green Play. The Screen Shape row is a card per shape; each
  * group of settings is a tile (Display, Graphics, Controls, Saves, Updates) that opens as a panel, Back where Quit was. */
 @interface DSSection : NSObject
-@property NSString *title; @property NSArray<DSRow *> *rows;
+@property NSString *title; @property NSArray<DSRow *> *rows; @property NSString *caption;   /* (caption: a paragraph under the rows) */
 @property (copy) void (^activate)(void); @property (copy) NSString *(^summary)(void);
 @end
 @implementation DSSection @end
@@ -620,6 +621,10 @@ static int frames_drawn;   /* (DS_LAUNCHER_TIMING: frames a second, in the windo
             draw_text(ch[@"note"] ?: @"", book(12, YES), dim(), NSMakeRect(NSMaxX(r) - 360, r.origin.y + 38, 360, 18), NSTextAlignmentCenter, nil);
             if (k + 1 < (NSInteger)self.rows.count) { [rgb(0.55, 0.70, 1.0, 0.25) setFill]; NSRectFillUsingOperation(NSMakeRect(r.origin.x, NSMaxY(r) + 3, r.size.width, 1), NSCompositingOperationSourceOver); }
         }
+        NSString *cap = self.sections[self.open].caption;
+        if (cap.length && self.rows.count) { NSRect last = [self rowRect:(NSInteger)self.rows.count - 1];
+            [cap drawWithRect:NSMakeRect(last.origin.x, NSMaxY(last) + 22, last.size.width, 120) options:NSStringDrawingUsesLineFragmentOrigin
+                   attributes:@{NSFontAttributeName: book(14, NO), NSForegroundColorAttributeName: parchment()}]; }
     }
     [self drawButton:self.quitRect title:top ? @"QUIT" : @"BACK" code:top ? HIT_QUIT : HIT_BACK primary:NO];
     NSString *hint = self.note.length ? self.note : !top ? @"Left and right change a row  ·  up and down move  ·  Esc goes back"
@@ -989,12 +994,15 @@ int ds_launcher_run(const char *game_dir, const char *data_dir)
     notch.title = @"Notch"; notch.choices = notch_choices(); notch.index = index_of(notch.choices, saved[@"notch"], 0);
     fps.title = @"Frame Rate"; fps.choices = framerate_choices(); fps.index = index_of(fps.choices, saved[@"frameRate"], 0);
     NSString *(^val)(DSRow *) = ^NSString *(DSRow *r) { return r.choices[r.index][@"value"]; };
+    DSRow *crashRow = [DSRow new]; crashRow.title = @"Crash Log"; crashRow.choices = crashlog_choices(); crashRow.index = crashlog_pref_on(saved) ? 0 : 1;
+    DSSection *crashSec = [DSSection new]; crashSec.title = @"Crash Log"; crashSec.rows = @[crashRow]; crashSec.caption = CRASHLOG_CAPTION;
+    crashSec.summary = ^NSString * { return crashRow.index ? @"Off · No log is kept" : @"On · Nothing personal; sent only if you choose"; };
     void (^finish)(void) = ^{                          /* the choices: saved, given to the game, and its own setting matched */
         NSArray *g = @[val(shadows), val(lighting), val(effects), val(terrain)];
         int gw[4]; for (int k = 0; k < 4; k++) gw[k] = [g[k] intValue];
         if (options_graphics(data, (int[4]){0}) && !options_set_graphics(data, gw))
             fprintf(stderr, "launcher: couldn't change the game's graphics settings in %s\n", options_path(data).UTF8String);
-        [@{@"graphics": g, @"edge": val(edge), @"pinch": val(pinch), @"resolution": val(res), @"interface": val(ui), @"shape": val(shape), @"window": val(window), @"notch": val(notch), @"frameRate": val(fps)} writeToFile:plistPath atomically:YES];
+        [@{@"graphics": g, @"edge": val(edge), @"pinch": val(pinch), @"resolution": val(res), @"interface": val(ui), @"shape": val(shape), @"window": val(window), @"notch": val(notch), @"frameRate": val(fps), CRASHLOG_KEY: val(crashRow)} writeToFile:plistPath atomically:YES];
         apply(val(res), val(ui), val(shape), val(window), val(notch), val(fps), val(edge), val(pinch));
         NSString *now = options_resolution(data), *want = @(getenv("SIMS_GAME_RES") ?: "");
         if (now && want.length && wide_label(now) != wide_label(want) && !options_set_resolution(data, want))
@@ -1023,7 +1031,7 @@ int ds_launcher_run(const char *game_dir, const char *data_dir)
     saves.title = @"Saves";
     updSec.title = @"Updates"; updSec.summary = ^NSString * { NSDictionary *c = upd.choices[upd.index]; return [c[@"note"] length] ? [NSString stringWithFormat:@"%@ · %@", c[@"label"], c[@"note"]] : c[@"label"]; };
     DSLaunchView *v = [[DSLaunchView alloc] initWithFrame:NSMakeRect(0, 0, 980, 660)];
-    v.top = @[shape]; v.sections = @[display, graphics, controls, updSec]; v.open = -1; v.hover = v.pressed = HIT_NONE; v.focus = 0;
+    v.top = @[shape]; v.sections = @[display, graphics, controls, updSec, crashSec]; v.open = -1; v.hover = v.pressed = HIT_NONE; v.focus = 0;
     v.note = gameGfx ? @"Zoom: the wheel, a pinch, or the game's buttons. Cmd-Q asks the game to quit, as its own Quit does."
                      : @"Graphics settings take effect from the second start (the game makes its settings file the first time).";
     __weak DSLaunchView *wv = v; __weak DSRow *wu = upd;
@@ -1092,6 +1100,7 @@ int ds_launcher_run(const char *game_dir, const char *data_dir)
                 for (DSRow *r in all) if ([r.title caseInsensitiveCompare:two[0]] == NSOrderedSame) r.index = index_of(r.choices, two[1], r.index);
             }
         }
+        if (getenv("DS_LAUNCHER_PAGE")) { v.open = atoi(getenv("DS_LAUNCHER_PAGE")); v.focus = 0; }   /* a group opened */
         if (getenv("DS_LAUNCHER_FOCUS")) { v.focus = atoi(getenv("DS_LAUNCHER_FOCUS")); v.keyed = YES; }
         if (v.open >= 0) v.focus = 0;
         v.t = getenv("DS_LAUNCHER_TIME") ? atof(getenv("DS_LAUNCHER_TIME")) : 4.0;
