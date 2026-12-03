@@ -6,9 +6,9 @@
 // it, plumbobs rising and turning, soft lights drifting, the Sims in a rounded blue frame with a plumbob over it, the
 // menus' blue panels and a green Play; drawn at 60 fps (the still part drawn once, again only when it changes).
 // Art (<data>/art, else Contents/Resources/art; tools/sims_art.py at install): logo.png, backdrop.jpg and shot.jpg
-// (the library banner) from the Steam store page, portrait.jpg (the library capsule), slide-<n>.jpg (the store's
-// screenshots), and setup.png, the game's own loading screen from the player's copy. Nothing from the game is stored
-// in this project; without the art the window writes the title.
+// (the library banner, 3840 wide) from the Steam store page, portrait.jpg (the library capsule), slide-<n>.jpg (the
+// store's screenshots), and setup.png, the game's own loading screen from the player's copy. Nothing from the game is
+// stored in this project; without the art the window writes the title.
 // Development: DS_LAUNCHER_SHOT=<png> renders the window (twice its size) and returns (DS_LAUNCHER_OPEN=<group> a group
 // opened, DS_LAUNCHER_FOCUS=<n> the keyboard focus on place n, DS_LAUNCHER_TIME=<s> the animation's clock,
 // DS_LAUNCHER_TIMING=1 what a frame costs, or in the window frames a second); DS_LAUNCHER_HOME=<folder> the
@@ -567,7 +567,13 @@ static int frames_drawn;   /* (DS_LAUNCHER_TIMING: frames a second, in the windo
         [NSGraphicsContext saveGraphicsState]; NSRectClip(ir);
         [rgb(0.02, 0.05, 0.14, 1) setFill]; NSRectFill(ir);
         NSImage *art = k < (NSInteger)self.cards.count ? self.cards[k] : nil;
-        if ([art isKindOfClass:NSImage.class]) draw_fill_z(art, ir, 1, 1.0, 0.5, 0.45);
+        if ([art isKindOfClass:NSImage.class]) {
+            CGFloat aspect = art.size.width / MAX(1.0, art.size.height);
+            if (k == 1 && aspect < 1.5) {                      /* the game's own 4:3 loading screen: whole, bars at its sides (a crop cuts its logo) */
+                CGFloat h = ir.size.height, w = h * aspect;
+                [art drawInRect:NSMakeRect(NSMidX(ir) - w / 2, ir.origin.y, w, h) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationHigh)}];
+            } else draw_fill_z(art, ir, 1, 1.0, 0.5, 0.45);
+        }
         [[[NSGradient alloc] initWithColors:@[rgb(0, 0, 0, 0), rgb(0, 0, 0, 0.45)]] drawInRect:ir angle:90];
         if (!sel) { [rgb(0, 0, 0, hv ? 0.18 : 0.40) setFill]; NSRectFillUsingOperation(ir, NSCompositingOperationSourceOver); }
         [NSGraphicsContext restoreGraphicsState];
@@ -1079,7 +1085,7 @@ int ds_launcher_run(const char *game_dir, const char *data_dir)
     NSImage *logo = art(data, @"logo"); v.logo = logo ? trimmed(logo, 0) : nil;
     {   /* the slides: the store's screenshots, the library banner, the game's own loading screen; the capsule framed */
         NSMutableArray<NSImage *> *sc = [NSMutableArray array];
-        NSImage *hero = ready(art(data, @"shot"), 1920), *setup = ready(art(data, @"setup"), 1200), *bd = ready(art(data, @"backdrop"), 1600);
+        NSImage *hero = ready(art(data, @"shot"), 3840), *setup = ready(art(data, @"setup"), 1200), *bd = ready(art(data, @"backdrop"), 1600);
         for (int k = 1; k <= 8; k++) { NSImage *i = ready(art(data, [NSString stringWithFormat:@"slide-%d", k]), 1920); if (i) [sc addObject:i]; if (k == 2 && hero) [sc addObject:hero]; if (k == 4 && setup) [sc addObject:setup]; }
         if (!sc.count) { if (hero) [sc addObject:hero]; if (setup) [sc addObject:setup]; if (bd) [sc addObject:bd]; }
         v.scenes = sc;
