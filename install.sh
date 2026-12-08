@@ -68,9 +68,10 @@ echo "== recompiling $GAME/Sims.exe (a few minutes)"
 "$HERE/recomp/build_sims.sh" "$GAME/Sims.exe"
 W="$HERE/recomp/work/sims"; [ -x "$W/app/SimsNative" ] || { echo "the build made no app (see the messages above)"; exit 1; }
 
+mkdir -p "$DATA" "$APPS"                                      # absolute: an app opened from Finder or the Dock runs in /, where a
+DATA="$(cd "$DATA" && pwd)"; APPS="$(cd "$APPS" && pwd)"      # relative path in launch.plist or the updater means another folder
 A="$APPS/$APP_NAME.app"; echo "== installing $A"
-mkdir -p "$DATA"
-mkdir -p "$APPS"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 cp "$W/app/SimsNative" "$A/Contents/MacOS/"
 cp "$W/Sims.exe" "$A/Contents/Resources/Sims.exe"            # the unwrapped copy the app maps (never leaves this Mac)
 # The game is copied into the data folder (game-files) and the app reads it from there, so the folder it was installed
