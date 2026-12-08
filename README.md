@@ -96,8 +96,6 @@ so it is for your own Mac: don't share it.
 
 ## Install
 
-Keep the clone in a path without spaces: the current compile scripts split source paths on whitespace.
-
 ```sh
 xcode-select --install                     # once, if you don't have the command line tools
 git clone https://github.com/Joshspeakman/sims-legacy-macos.git
