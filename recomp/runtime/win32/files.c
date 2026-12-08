@@ -209,12 +209,16 @@ IMPL(kernel32, CreateDirectoryA)
     RET(1, 2);
 }
 /* deleting or moving only ever touches the data folder: the game folder and the expansion layer are never changed */
+static int inside(const char *p, const char *dir)     /* p is dir or below it: a whole folder name, not a prefix of one */
+{
+    size_t n = strlen(dir);                               /* (the overlay <data>/game is a prefix of <data>/game-files) */
+    return n && !strncmp(p, dir, n) && (p[n] == '/' || p[n] == 0);
+}
 static int writable_path(const char *p)
 {
     extern char w32_drive_c[1024];
-    size_t a = strlen(w32_drive_c), b = strlen(w32_game_overlay);
     if (!*w32_game_overlay) return 1;                     /* no overlay: the game runs from a folder it may change */
-    return (a && !strncmp(p, w32_drive_c, a)) || (b && !strncmp(p, w32_game_overlay, b));
+    return inside(p, w32_drive_c) || inside(p, w32_game_overlay);
 }
 IMPL(kernel32, RemoveDirectoryA) { char p[2048]; if (host(c, ARG(0), p, 0) || !writable_path(p) || rmdir(p)) { w32_set_last_error(c, 2); RET(0, 1); } RET(1, 1); }
 IMPL(kernel32, DeleteFileA) { char p[2048]; if (host(c, ARG(0), p, 0) || !writable_path(p) || unlink(p)) { w32_set_last_error(c, 2); RET(0, 1); } RET(1, 1); }

@@ -37,7 +37,8 @@ int main(void)
     w32_process_heap = heap_create(0, 0); sp = vm_alloc(0, 1 << 20, 0x3000, 4); str_at = vm_alloc(0, 1 << 16, 0x3000, 4);
     Ctx c = {.fs_base = w32_new_thread_teb(sp, sp + (1 << 20))};
     char root[] = "/tmp/native-file-guard-XXXXXX"; assert(mkdtemp(root));
-    snprintf(w32_game_dir, 1024, "%s/original", root); snprintf(w32_game_overlay, 1024, "%s/overlay", root);
+    /* the installed layout: the overlay <data>/game, the game copied into <data>/game-files (one name the other's prefix) */
+    snprintf(w32_game_dir, 1024, "%s/game-files", root); snprintf(w32_game_overlay, 1024, "%s/game", root);
     snprintf(w32_game_layer, 1024, "%s/layer", root); snprintf(w32_drive_c, 1024, "%s/drive_c", root);
     assert(!mkdir(w32_game_dir, 0700) && !mkdir(w32_game_overlay, 0700) && !mkdir(w32_game_layer, 0700) && !mkdir(w32_drive_c, 0700));
     put(at(w32_game_dir, "base.txt"), "base"); put(at(w32_game_layer, "layer.txt"), "layer");
@@ -93,7 +94,7 @@ int main(void)
     assert(CALL(&c, imp_kernel32_CloseHandle, h) == 1);
     assert(set_info(&c, 0xbad0, 4, 1, 1) == 0 && err(&c) == 6);
 
-    const char *left[] = {"drive_c/c.txt", "overlay/saved2.txt", "original/base.txt", "layer/layer.txt"};
+    const char *left[] = {"drive_c/c.txt", "game/saved2.txt", "game-files/base.txt", "layer/layer.txt"};
     for (int k = 0; k < 4; k++) assert(!unlink(at(root, left[k])));
     assert(!rmdir(w32_game_dir) && !rmdir(w32_game_overlay) && !rmdir(w32_game_layer) && !rmdir(w32_drive_c) && !rmdir(root));
     puts("file_guard: MoveFileExA and SetFileInformationByHandle change the data folder only; delete, truncate and moves work there");
