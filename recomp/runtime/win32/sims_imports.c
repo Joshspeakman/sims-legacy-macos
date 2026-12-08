@@ -539,7 +539,6 @@ IMPL(kernel32, MoveFileExW) { VIA_ANSI(imp_kernel32_MoveFileExA, 3); }  /* (Move
 IMPL(kernel32, SetCurrentDirectoryW) { w32_set_last_error(c, 5); RET(0, 1); }          /* the game's folder stays current */
 IMPL(kernel32, CreateHardLinkW) { w32_set_last_error(c, 1); RET(0, 3); }
 IMPL(kernel32, CreateSymbolicLinkW) { w32_set_last_error(c, 1); RET(0, 3); }
-IMPL(kernel32, SetFileInformationByHandle) { RET(1, 4); }             /* attributes and times: kept as they are */
 IMPL(kernel32, GetFinalPathNameByHandleW)                              /* (handle, buffer, cap, flags): the path it was opened by */
 {
     extern const char *w32_file_win_path(uint32_t h);

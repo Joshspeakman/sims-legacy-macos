@@ -382,6 +382,36 @@ IMPL(kernel32, GetFileTime)
     RET(1, 4);
 }
 IMPL(kernel32, FlushFileBuffers) { RET(h_get(ARG(0), H_FILE) != 0, 1); }
+/* (handle, class, info, size): what MSVC's std::filesystem does through it. remove() deletes with FileDispositionInfoEx
+ * (21) or FileDispositionInfo (4), resize_file() sets the end with FileEndOfFileInfo (6); attributes and times
+ * (FileBasicInfo, 0) are kept as they are. Deleting follows DeleteFileA (only in the data folder) and happens at once,
+ * as Windows' POSIX semantics do. Any other class fails and is logged, so a use not handled here shows. */
+IMPL(kernel32, SetFileInformationByHandle)
+{
+    uint32_t cls = ARG(1), info = ARG(2), size = ARG(3);
+    HObj *o = h_get(ARG(0), H_FILE); if (!o) { w32_set_last_error(c, 6); RET(0, 4); }
+    File *f = o->p;
+    if (getenv("W32_FILELOG")) fprintf(stderr, "w32: SetFileInformationByHandle(%s, class %u)\n", f->path, cls);
+    switch (cls) {
+    case 0: RET(1, 4);
+    case 4: case 21: {                                  /* {BOOLEAN DeleteFile} / {ULONG Flags}, 1 = FILE_DISPOSITION_FLAG_DELETE */
+        if (size < (cls == 4 ? 1u : 4u)) { w32_set_last_error(c, 24); RET(0, 4); }               /* ERROR_BAD_LENGTH */
+        int del = cls == 4 ? rt_r8(G_MEM, info) != 0 : (rt_r32(G_MEM, info) & 1) != 0;
+        if (!del) RET(1, 4);
+        if (!writable_path(f->path)) { w32_set_last_error(c, 5); RET(0, 4); }
+        if (f->is_dir ? rmdir(f->path) : unlink(f->path)) {
+            w32_set_last_error(c, errno == ENOTEMPTY || errno == EEXIST ? 145 : errno == ENOENT ? 2 : 5); RET(0, 4);   /* 145: ERROR_DIR_NOT_EMPTY */
+        }
+        RET(1, 4);
+    }
+    case 6:                                             /* {LARGE_INTEGER EndOfFile} */
+        if (size < 8) { w32_set_last_error(c, 24); RET(0, 4); }
+        if (f->is_dir || (int64_t)rt_r64(G_MEM, info) < 0 || ftruncate(f->fd, (off_t)rt_r64(G_MEM, info))) { w32_set_last_error(c, 5); RET(0, 4); }
+        RET(1, 4);
+    }
+    fprintf(stderr, "w32: SetFileInformationByHandle class %u is not handled (%s)\n", cls, f->path);
+    w32_set_last_error(c, 87); RET(0, 4);
+}
 
 /* ---- directory enumeration (case-insensitive name order, "." and ".." first, like NTFS) ---- */
 typedef struct Find { char dir[3][1024]; int ndir; char **names; int n, pos, docs; } Find;   /* docs: see FindFirstFileA */
