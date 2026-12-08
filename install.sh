@@ -91,6 +91,7 @@ U_REPO="$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir 2>/de
 U_BUILT="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || true)"
 U_WT=stable; [ "$U_BRANCH" = nightly ] && U_WT=nightly
 U_ARGS=""; [ "$U_BRANCH" = nightly ] && U_ARGS="--nightly"
+[ -n "$IN_PLACE" ] && U_ARGS="$U_ARGS --in-place"                # an app that reads the game where it is keeps doing so
 if [ -n "$U_REPO" ] && [ -n "$U_BUILT" ] && git -C "$U_REPO" remote get-url origin >/dev/null 2>&1; then
   cat > "$A/Contents/MacOS/update" <<UPDATE
 #!/bin/bash
