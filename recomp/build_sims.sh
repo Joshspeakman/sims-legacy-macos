@@ -15,7 +15,12 @@ if [ "$(sha "$EXE")" != "$SHA" ]; then
   echo "warning: Sims.exe is not build 17905164 (SHA-256 $(sha "$EXE")): trying it (SIMS_ANY_BUILD)"
 fi
 PY="$HERE/.venv/bin/python"
-[ -x "$PY" ] || { python3 -m venv "$HERE/.venv" && "$HERE/.venv/bin/pip" install -q capstone==5.0.7 unicorn==2.1.4; }
+# ready when the packages import, not when the venv exists: an install that failed (offline) is tried again next time
+if ! "$PY" -c 'import capstone, unicorn' 2>/dev/null; then
+  [ -x "$PY" ] || python3 -m venv "$HERE/.venv"
+  "$HERE/.venv/bin/pip" install -q capstone==5.0.7 unicorn==2.1.4 ||
+    { echo "could not install capstone and unicorn into recomp/.venv (offline?): run the build again once PyPI can be reached"; exit 1; }
+fi
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 GAME="$(cd "$(dirname "$EXE")" && pwd)"
 python3 "$HERE/tools/compiler_compat.py" "${CC:-clang}" "$OUT/compiler-flags.txt"

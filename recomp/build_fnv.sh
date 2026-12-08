@@ -10,7 +10,12 @@ SHA=89e7020487e80f20ddc92ea641c4433b2c6839a82f45a076e414d167d11dd0fe          # 
 sha() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1; }
 [ "$(sha "$EXE")" = "$SHA" ] || { echo "not the original GOG 1.4.0.525 FalloutNV.exe"; exit 1; }
 PY="$HERE/.venv/bin/python"
-[ -x "$PY" ] || { python3 -m venv "$HERE/.venv" && "$HERE/.venv/bin/pip" install -q capstone==5.0.7 unicorn==2.1.4; }
+# ready when the packages import, not when the venv exists: an install that failed (offline) is tried again next time
+if ! "$PY" -c 'import capstone, unicorn' 2>/dev/null; then
+  [ -x "$PY" ] || python3 -m venv "$HERE/.venv"
+  "$HERE/.venv/bin/pip" install -q capstone==5.0.7 unicorn==2.1.4 ||
+    { echo "could not install capstone and unicorn into recomp/.venv (offline?): run the build again once PyPI can be reached"; exit 1; }
+fi
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 GAME="$(cd "$(dirname "$EXE")" && pwd)"
 python3 "$HERE/tools/compiler_compat.py" "${CC:-clang}" "$OUT/compiler-flags.txt"
