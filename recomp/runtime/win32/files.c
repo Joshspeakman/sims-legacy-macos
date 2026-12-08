@@ -227,6 +227,16 @@ IMPL(kernel32, MoveFileA)
     if (rename(a, b)) { w32_set_last_error(c, 2); RET(0, 2); }
     RET(1, 2);
 }
+IMPL(kernel32, MoveFileExA)                    /* (from, to, flags: 1 = replace existing): like MoveFileA, only from the data folder */
+{
+    char a[2048], b[2048]; struct stat st;
+    if (!ARG(1)) { w32_set_last_error(c, 87); RET(0, 3); }      /* (no target: deleting it at the next restart) */
+    if (host(c, ARG(0), a, 0) || host(c, ARG(1), b, 1)) RET(0, 3);
+    if (!writable_path(a)) { w32_set_last_error(c, 5); RET(0, 3); }
+    if (!(ARG(2) & 1) && !stat(b, &st)) { w32_set_last_error(c, 183); RET(0, 3); }
+    if (rename(a, b)) { w32_set_last_error(c, 2); RET(0, 3); }
+    RET(1, 3);
+}
 IMPL(kernel32, CopyFileA)                     /* (src, dst, fail if it exists): written into the overlay like any write */
 {
     char a[2048], b[2048]; struct stat st;

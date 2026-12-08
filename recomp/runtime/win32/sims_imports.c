@@ -535,15 +535,7 @@ IMPL(kernel32, CreateDirectoryExW)                                     /* (templ
     void imp_kernel32_CreateDirectoryW(Ctx *); imp_kernel32_CreateDirectoryW(c);       /* pops 2 of our 3 */
     c->esp += 4;
 }
-IMPL(kernel32, MoveFileExA)                                            /* (from, to, flags: 1 = replace existing) */
-{
-    char a[2048], b[2048];
-    if (w32_host_path(GS(ARG(0)), a, sizeof a, 0) || w32_host_path(GS(ARG(1)), b, sizeof b, 1)) { w32_set_last_error(c, 3); RET(0, 3); }
-    struct stat st; if (!(ARG(2) & 1) && !stat(b, &st)) { w32_set_last_error(c, 183); RET(0, 3); }
-    if (rename(a, b)) { w32_set_last_error(c, 2); RET(0, 3); }
-    RET(1, 3);
-}
-IMPL(kernel32, MoveFileExW) { VIA_ANSI(imp_kernel32_MoveFileExA, 3); }
+IMPL(kernel32, MoveFileExW) { VIA_ANSI(imp_kernel32_MoveFileExA, 3); }  /* (MoveFileExA: files.c, beside MoveFileA) */
 IMPL(kernel32, SetCurrentDirectoryW) { w32_set_last_error(c, 5); RET(0, 1); }          /* the game's folder stays current */
 IMPL(kernel32, CreateHardLinkW) { w32_set_last_error(c, 1); RET(0, 3); }
 IMPL(kernel32, CreateSymbolicLinkW) { w32_set_last_error(c, 1); RET(0, 3); }
