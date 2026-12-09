@@ -20,6 +20,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <sys/file.h>
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan.h>
@@ -427,6 +429,37 @@ static void on_objc_exception(NSException *e)
     w32_crash_report("crash", r, 0, 0);
 }
 
+/* One copy at a time on a data folder: the Native and Nightly apps share one, and two copies writing the same
+ * neighbourhoods would each overwrite what the other saved. The lock is on <data>/.lock and is held while this process
+ * lives: the system lets it go when the process ends, a crash included, and it is closed on exec, so nothing this
+ * process starts keeps it. A copy that is just ending (an update restarting the app) is waited for a few seconds. */
+static int data_lock_fd = -1;
+static int data_lock(const char *data)
+{
+    [NSFileManager.defaultManager createDirectoryAtPath:@(data) withIntermediateDirectories:YES attributes:nil error:nil];
+    char p[1100]; snprintf(p, sizeof p, "%s/.lock", data);
+    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) { fprintf(stderr, "SimsNative: no lock on the data folder (%s: %s)\n", p, strerror(errno)); return 1; }
+    for (int k = 0; k < 40; k++) {                                   /* up to 4 seconds */
+        if (!flock(fd, LOCK_EX | LOCK_NB)) { data_lock_fd = fd; return 1; }
+        if (errno != EWOULDBLOCK && errno != EINTR) {                    /* (a file system without locks) */
+            fprintf(stderr, "SimsNative: no lock on the data folder (%s: %s)\n", p, strerror(errno)); close(fd); return 1;
+        }
+        usleep(100000);
+    }
+    close(fd); fprintf(stderr, "SimsNative: another copy of The Sims is using %s, so this one ends\n", data);
+    return 0;
+}
+static void data_unlock(void) { if (data_lock_fd >= 0) { close(data_lock_fd); data_lock_fd = -1; } }
+static void already_running(const char *data)
+{
+    [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    NSAlert *al = [NSAlert new]; al.alertStyle = NSAlertStyleWarning; al.messageText = @"The Sims is already running";
+    al.informativeText = [NSString stringWithFormat:@"Another copy of The Sims is open and using the same neighbourhoods and settings (%s). "
+                          "The Native and Nightly apps share them, so only one can run at a time: quit the other copy, then open this one again.", data];
+    [al addButtonWithTitle:@"OK"]; [NSApp activateIgnoringOtherApps:YES]; [al runModal];
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -457,6 +490,7 @@ int main(int argc, char **argv)
         }
 #endif
         if (!exe || !game || !data) { fprintf(stderr, "usage: SimsNative --exe <Sims.exe> --game <game folder> --data <data folder>\n"); return 1; }
+        if (!data_lock(data)) { if (!(getenv("DS_TEST") && atoi(getenv("DS_TEST")))) already_running(data); return 1; }
         char drive_c[1024], overlay[1024];
         snprintf(drive_c, sizeof drive_c, "%s/drive_c", data); snprintf(overlay, sizeof overlay, "%s/game", data);
         NSFileManager *fm = NSFileManager.defaultManager;            // parents included (~/Games may not exist yet)
@@ -479,10 +513,12 @@ int main(int argc, char **argv)
                  * Diablo II port) */
                 if (shown && !getenv("DS_SAME_PROCESS")) {
                     extern char **environ; setenv("DS_NO_LAUNCHER", "1", 1); pid_t pid;
+                    data_unlock();                                        /* the data folder: the game's process takes it */
                     int rc = posix_spawn(&pid, argv[0], NULL, NULL, argv, environ);
                     fprintf(stderr, "SimsNative: the game in a new process (%d, %s)\n", rc ? -1 : (int)pid, rc ? strerror(rc) : "started");
                     if (rc == 0) return 0;
                     unsetenv("DS_NO_LAUNCHER");                           /* could not: carry on here */
+                    if (!data_lock(data)) { already_running(data); return 1; }
                 }
             }
         }

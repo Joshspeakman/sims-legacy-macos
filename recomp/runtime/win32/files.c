@@ -3,11 +3,26 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <sys/resource.h>
 #ifdef __linux__
 #define st_birthtimespec st_ctim
 #define st_atimespec st_atim
 #define st_mtimespec st_mtim
 #endif
+
+/* Windows lets a program keep thousands of files open, and games do: The Sims holds about 370 at the neighbourhood (every
+ * object's and wall's file), and more in a big lot. An app opened from the Finder starts with macOS's limit of 256 open
+ * files (a terminal usually allows far more), and past it CreateFile fails: The Sims then picked from an empty list and
+ * stopped with an integer divide fault while loading a lot. Raised before the game runs: to 10240, or the hard limit if
+ * that is lower. */
+__attribute__((constructor)) static void raise_open_file_limit(void)
+{
+    struct rlimit r; rlim_t want = 10240;
+    if (getrlimit(RLIMIT_NOFILE, &r)) return;
+    if (r.rlim_max != RLIM_INFINITY && r.rlim_max < want) want = r.rlim_max;
+    if (r.rlim_cur == RLIM_INFINITY || r.rlim_cur >= want) return;
+    r.rlim_cur = want; setrlimit(RLIMIT_NOFILE, &r);
+}
 
 char w32_drive_c[1024];                /* host directory for C:\ (other than the game folder) */
 char w32_cwd[1024] = "C:\\GOG Games\\Dungeon Siege";
@@ -209,12 +224,16 @@ IMPL(kernel32, CreateDirectoryA)
     RET(1, 2);
 }
 /* deleting or moving only ever touches the data folder: the game folder and the expansion layer are never changed */
+static int inside(const char *p, const char *dir)     /* p is dir or below it: a whole folder name, not a prefix of one */
+{
+    size_t n = strlen(dir);                               /* (the overlay <data>/game is a prefix of <data>/game-files) */
+    return n && !strncmp(p, dir, n) && (p[n] == '/' || p[n] == 0);
+}
 static int writable_path(const char *p)
 {
     extern char w32_drive_c[1024];
-    size_t a = strlen(w32_drive_c), b = strlen(w32_game_overlay);
     if (!*w32_game_overlay) return 1;                     /* no overlay: the game runs from a folder it may change */
-    return (a && !strncmp(p, w32_drive_c, a)) || (b && !strncmp(p, w32_game_overlay, b));
+    return inside(p, w32_drive_c) || inside(p, w32_game_overlay);
 }
 IMPL(kernel32, RemoveDirectoryA) { char p[2048]; if (host(c, ARG(0), p, 0) || !writable_path(p) || rmdir(p)) { w32_set_last_error(c, 2); RET(0, 1); } RET(1, 1); }
 IMPL(kernel32, DeleteFileA) { char p[2048]; if (host(c, ARG(0), p, 0) || !writable_path(p) || unlink(p)) { w32_set_last_error(c, 2); RET(0, 1); } RET(1, 1); }
@@ -226,6 +245,16 @@ IMPL(kernel32, MoveFileA)
     if (!stat(b, &st)) { w32_set_last_error(c, 183); RET(0, 2); }
     if (rename(a, b)) { w32_set_last_error(c, 2); RET(0, 2); }
     RET(1, 2);
+}
+IMPL(kernel32, MoveFileExA)                    /* (from, to, flags: 1 = replace existing): like MoveFileA, only from the data folder */
+{
+    char a[2048], b[2048]; struct stat st;
+    if (!ARG(1)) { w32_set_last_error(c, 87); RET(0, 3); }      /* (no target: deleting it at the next restart) */
+    if (host(c, ARG(0), a, 0) || host(c, ARG(1), b, 1)) RET(0, 3);
+    if (!writable_path(a)) { w32_set_last_error(c, 5); RET(0, 3); }
+    if (!(ARG(2) & 1) && !stat(b, &st)) { w32_set_last_error(c, 183); RET(0, 3); }
+    if (rename(a, b)) { w32_set_last_error(c, 2); RET(0, 3); }
+    RET(1, 3);
 }
 IMPL(kernel32, CopyFileA)                     /* (src, dst, fail if it exists): written into the overlay like any write */
 {
@@ -372,6 +401,36 @@ IMPL(kernel32, GetFileTime)
     RET(1, 4);
 }
 IMPL(kernel32, FlushFileBuffers) { RET(h_get(ARG(0), H_FILE) != 0, 1); }
+/* (handle, class, info, size): what MSVC's std::filesystem does through it. remove() deletes with FileDispositionInfoEx
+ * (21) or FileDispositionInfo (4), resize_file() sets the end with FileEndOfFileInfo (6); attributes and times
+ * (FileBasicInfo, 0) are kept as they are. Deleting follows DeleteFileA (only in the data folder) and happens at once,
+ * as Windows' POSIX semantics do. Any other class fails and is logged, so a use not handled here shows. */
+IMPL(kernel32, SetFileInformationByHandle)
+{
+    uint32_t cls = ARG(1), info = ARG(2), size = ARG(3);
+    HObj *o = h_get(ARG(0), H_FILE); if (!o) { w32_set_last_error(c, 6); RET(0, 4); }
+    File *f = o->p;
+    if (getenv("W32_FILELOG")) fprintf(stderr, "w32: SetFileInformationByHandle(%s, class %u)\n", f->path, cls);
+    switch (cls) {
+    case 0: RET(1, 4);
+    case 4: case 21: {                                  /* {BOOLEAN DeleteFile} / {ULONG Flags}, 1 = FILE_DISPOSITION_FLAG_DELETE */
+        if (size < (cls == 4 ? 1u : 4u)) { w32_set_last_error(c, 24); RET(0, 4); }               /* ERROR_BAD_LENGTH */
+        int del = cls == 4 ? rt_r8(G_MEM, info) != 0 : (rt_r32(G_MEM, info) & 1) != 0;
+        if (!del) RET(1, 4);
+        if (!writable_path(f->path)) { w32_set_last_error(c, 5); RET(0, 4); }
+        if (f->is_dir ? rmdir(f->path) : unlink(f->path)) {
+            w32_set_last_error(c, errno == ENOTEMPTY || errno == EEXIST ? 145 : errno == ENOENT ? 2 : 5); RET(0, 4);   /* 145: ERROR_DIR_NOT_EMPTY */
+        }
+        RET(1, 4);
+    }
+    case 6:                                             /* {LARGE_INTEGER EndOfFile} */
+        if (size < 8) { w32_set_last_error(c, 24); RET(0, 4); }
+        if (f->is_dir || (int64_t)rt_r64(G_MEM, info) < 0 || ftruncate(f->fd, (off_t)rt_r64(G_MEM, info))) { w32_set_last_error(c, 5); RET(0, 4); }
+        RET(1, 4);
+    }
+    fprintf(stderr, "w32: SetFileInformationByHandle class %u is not handled (%s)\n", cls, f->path);
+    w32_set_last_error(c, 87); RET(0, 4);
+}
 
 /* ---- directory enumeration (case-insensitive name order, "." and ".." first, like NTFS) ---- */
 typedef struct Find { char dir[3][1024]; int ndir; char **names; int n, pos, docs; } Find;   /* docs: see FindFirstFileA */
