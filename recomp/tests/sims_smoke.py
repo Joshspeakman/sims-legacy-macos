@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""sims_smoke.py <app binary> <unwrapped Sims.exe> <game folder> [--data DIR] [--frames N] [--seconds S]
+"""sims_smoke.py <app binary> <unwrapped Sims.exe> <game folder> [--data DIR] [--frames N] [--seconds S] [--catches]
 
 A first check of a build (Linux SimsLinux or macOS SimsNative): runs the game in test mode with a fresh data folder
 (first run: the template neighbourhood is copied), takes a screenshot of a presented frame and checks that it is the
 neighbourhood screen: the navy frame around a picture with many colours (grass, roads, houses). Exit status 0 = pass.
+--catches (macOS) runs sims_catch_test.c inside the game instead: C++ catch blocks and longjmp in the game's own code.
 """
 import argparse, os, shutil, struct, subprocess, sys, tempfile, zlib
 
@@ -23,12 +24,17 @@ def png_rgb(path):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('app'); ap.add_argument('exe'); ap.add_argument('game')
-    ap.add_argument('--data'); ap.add_argument('--frames', type=int, default=1500); ap.add_argument('--seconds', type=int, default=90)
+    ap.add_argument('--data'); ap.add_argument('--frames', type=int, default=1500); ap.add_argument('--seconds', type=int, default=90); ap.add_argument('--catches', action='store_true')
     a = ap.parse_args()
     data = a.data or tempfile.mkdtemp(prefix='sims-smoke-')
     shots = tempfile.mkdtemp(prefix='sims-shot-'); prefix = os.path.join(shots, 'f')
     env = dict(os.environ, DS_TEST='1', W32_AUDIO_MUTE='1', W32_VK_SHOT=prefix, W32_VK_SHOT_AT=str(a.frames), DS_EXIT_AFTER=str(a.seconds))
     log = os.path.join(data, 'smoke.log'); os.makedirs(data, exist_ok=True)
+    if a.catches:
+        here = os.path.dirname(os.path.abspath(__file__)); rt = os.path.join(here, '..', 'runtime'); lib = os.path.join(shots, 'catch.dylib')
+        subprocess.run(['clang', '-O1', '-Wall', '-dynamiclib', '-undefined', 'dynamic_lookup', '-I', rt, '-I', os.path.join(rt, 'win32'), '-o', lib,
+                        os.path.join(here, 'sims_catch_test.c')], check=True)
+        env['DYLD_INSERT_LIBRARIES'] = lib
     try:
         with open(log, 'w') as lf:
             subprocess.run([a.app, '--exe', a.exe, '--game', a.game, '--data', data], env=env, stdout=lf, stderr=subprocess.STDOUT,
@@ -36,6 +42,12 @@ def main():
     except subprocess.TimeoutExpired:
         pass
     text = open(log, errors='replace').read()
+    if a.catches:
+        ok = 'catch test: passed' in text
+        print('PASS: catch blocks and longjmp' if ok else 'FAIL: ' + ' / '.join([l for l in text.splitlines() if 'catch test' in l or 'fault' in l][:4] or ['the test did not run']))
+        shutil.rmtree(shots, ignore_errors=True)
+        if ok and not a.data: shutil.rmtree(data, ignore_errors=True)
+        return 0 if ok else 1
     for bad in ('fault:', 'unimplemented import', 'unhandled'):
         if bad in text: print('FAIL: the game stopped:', [l for l in text.splitlines() if bad in l][:3]); return 1
     shot = prefix + '%d.png' % a.frames

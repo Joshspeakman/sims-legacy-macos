@@ -205,12 +205,40 @@ GuestFn rt_bw_lookup(uint32_t addr)
 }
 #endif
 static __thread RtSehPad *seh_pads;
-void rt_seh_push(RtSehPad *p) { p->next = seh_pads; seh_pads = p; }
+/* the exception dispatches in progress when a pad is registered (seh.c): a jump to the pad abandons only those begun
+ * after it (an __except block inside a handler, e.g. the C runtime catching a rethrow, resumes the outer dispatch) */
+__attribute__((weak)) int w32_seh_depth(void) { return 0; }
+void rt_seh_push(RtSehPad *p) { p->depth = w32_seh_depth(); p->next = seh_pads; seh_pads = p; }
 void rt_seh_pop(RtSehPad *p)
 {
     for (RtSehPad **q = &seh_pads; *q; q = &(*q)->next) if (*q == p) { *q = p->next; return; }
 }
-__attribute__((weak)) void w32_seh_abandon(void) {}
+__attribute__((weak)) void w32_seh_abandon(int depth) { (void)depth; }
+/* setjmp / longjmp of a C runtime linked into the program (libjpeg and libpng leave a bad picture through them). Both run
+ * as recompiled code. The lifter wraps each call of _setjmp3 in a host _setjmp on the jmp_buf kept here for the guest
+ * buffer it is given; longjmp ends with a jump to that call's return address, with the guest buffer in edx, and rt_call
+ * takes it here: the host frames in between are dropped, and the caller goes on after its call as on x86. */
+#define SJ_MAX 32
+typedef struct SjSite { uint32_t env, ret; int depth; RtSehPad *pads; Ctx *c; jmp_buf jb; } SjSite;
+static __thread SjSite sj_tab[SJ_MAX]; static __thread unsigned sj_n, sj_next;
+void *rt_sj_site(Ctx *c)                                       /* the call is made: [esp] return address, [esp + 4] the buffer */
+{
+    uint32_t env = rt_r32(G_MEM, c->esp + 4); SjSite *s = 0;
+    for (unsigned k = 0; k < sj_n; k++) if (sj_tab[k].env == env) s = &sj_tab[k];
+    if (!s) s = sj_n < SJ_MAX ? &sj_tab[sj_n++] : &sj_tab[sj_next++ % SJ_MAX];                    /* full: reuse the oldest */
+    s->env = env; s->ret = rt_r32(G_MEM, c->esp); s->depth = w32_seh_depth(); s->pads = seh_pads; s->c = c;
+    return s->jb;
+}
+static void sj_land(Ctx *c, uint32_t t)
+{
+    for (unsigned k = 0; k < sj_n; k++) {
+        SjSite *s = &sj_tab[k]; if (s->env != c->edx || s->ret != t) continue;
+        if (s->c != c) { uint32_t fs = s->c->fs_base; *s->c = *c; s->c->fs_base = fs; }
+        seh_pads = s->pads; w32_seh_abandon(s->depth);
+        if (getenv("W32_SEHLOG")) fprintf(stderr, "recomp: longjmp to %08x (buffer %08x, value %u)\n", t, s->env, c->eax);
+        _longjmp(s->jb, 1);
+    }
+}
 void rt_call(Ctx *c, uint32_t t)
 {
 #ifdef DS2_BROKEN_WORLD
@@ -221,11 +249,13 @@ void rt_call(Ctx *c, uint32_t t)
 again:
 #endif
     for (RtSehPad *p = seh_pads; p; p = p->next)              /* control transfer to an __except block? */
-        for (const uint32_t *h = p->handlers; *h; h++) if (*h == t) {
+        for (const uint32_t *h = p->handlers; *h; h++) if (*h == t && (!p->cxx || p->ebp == c->ebp)) {
             Ctx *dst = p->c;
             if (dst != c) { uint32_t fs = dst->fs_base; *dst = *c; dst->fs_base = fs; }   /* registers as the dispatcher left them */
             p->target = t; seh_pads = p;                      /* frames above the target are gone */
-            w32_seh_abandon();
+            { static int lg = -1; if (lg < 0) lg = getenv("W32_SEHLOG") != 0;
+              if (lg) fprintf(stderr, "recomp:   landing at %08x (%s pad, frame esp %08x ebp %08x, depth %d -> %d)\n", t, p->cxx ? "C++" : "SEH", p->frame, p->ebp, w32_seh_depth(), p->depth); }
+            w32_seh_abandon(p->depth);
             _longjmp(p->jb, 1);
         }
     if (t >= RT_IMPORT_BASE) {
@@ -240,12 +270,13 @@ again:
         return;
     }
     GuestFn fn = rt_lookup(t);
+    if (!fn && sj_n) sj_land(c, t);                           /* a longjmp */
     if (!fn) {                                                /* name the image, so a report says which binary needs analysis */
         extern const struct rt_image { const char *name; uint32_t base, imp_first, imp_count; } rt_images[]; extern const unsigned rt_images_n;
         static __thread char m[160]; const char *img = "outside every image";
         for (unsigned k = 0; k < rt_images_n; k++) {
             uint32_t b = rt_images[k].base, sz = k ? 0x01000000u : DS2_IMAGE_END - b;   /* address windows: headers may be unmapped */
-            if (t - b < sz) { img = *rt_images[k].name ? rt_images[k].name : "DungeonSiege.exe"; break; }
+            if (t - b < sz) { img = *rt_images[k].name ? rt_images[k].name : GAME_EXE; break; }
         }
         snprintf(m, sizeof m, "indirect call to unknown code in %s", img); fault(c, t, m);
     }

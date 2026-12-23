@@ -10,7 +10,7 @@ the Metal Mac host). Development is on Linux; the Mac build comes from the same 
 | Steam app | 3314060, build 17905164, `Sims.exe` SHA-256 `b7c8765e…42e3` (`build_sims.sh` checks it) |
 | Executable | MSVC 2022, linked 2025-03-28, 32-bit, base `0x400000`, image end `0xb02000`, static TLS, SEH4 |
 | Wrapper | SteamStub 3.1 (`.bind`): `.text` AES-256-CBC. `tools/steamstub.py` unwraps a copy (SHA-256 of the result `526add76…083b`, `editions.py` `sims`) |
-| Code | 40,022 functions, 96.1% of `.text`; SSE2 throughout, SSE4.1/AVX only behind CPU checks (the runtime reports an SSE2 CPU) |
+| Code | 39,946 functions, 96.1% of `.text`; SSE2 throughout, SSE4.1/AVX only behind CPU checks (the runtime reports an SSE2 CPU) |
 | DLLs | `gimex.dll` (EA image codecs) and `ijl10.dll` (Intel JPEG, links the system MSVCRT), both loaded by name; both want `0x60000000`, so ijl10 is lifted at `0x61000000` |
 | Graphics | Vulkan 1.0 + swapchain, 113 commands resolved through `vkGetInstanceProcAddr`; the game draws its sprites on the CPU, uploads them (`vkCmdCopyBufferToImage`) and composites them (about 100 draws a frame) |
 | Other | DirectSound (`dsound.dll` by name), crashpad (switched off), WinINet telemetry (offline), Steamworks flat API + interfaces |
