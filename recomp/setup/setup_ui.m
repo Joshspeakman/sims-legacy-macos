@@ -51,9 +51,11 @@ static NSDictionary *game_config(void)
     NSData *d = [NSData dataWithContentsOfFile:p]; config_path = p;
     return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
 }
+/* $HOME, as the runtime's paths use, else the account's folder: a test run with its own HOME stays inside it */
+static NSString *user_home(void) { const char *h = getenv("HOME"); return h && *h == '/' ? @(h) : NSHomeDirectory(); }
 static NSString *game_root(NSDictionary *cfg)
 {
-    return [[NSHomeDirectory() stringByAppendingPathComponent:@"Games"] stringByAppendingPathComponent:cfg[@"folder"]];
+    return [[user_home() stringByAppendingPathComponent:@"Games"] stringByAppendingPathComponent:cfg[@"folder"]];
 }
 /* game.json's "inside": where the game sits in a store's wrapper that `here` may be (the Mac Steam releases of GTA III and
  * San Andreas: <game>.app/Contents/Resources/transgaming/c_drive/...); the folder holding the executable, or nil */
@@ -146,7 +148,7 @@ static NSString *package_in(NSString *folder, NSDictionary *cfg)   /* the packag
  * places in the home folder and other disks. game.json's "search" adds folder names to look for first. */
 static NSArray<NSString *> *search_roots(void)
 {
-    NSFileManager *fm = NSFileManager.defaultManager; NSString *home = NSHomeDirectory();
+    NSFileManager *fm = NSFileManager.defaultManager; NSString *home = user_home();
     NSMutableArray *roots = [NSMutableArray array];
     NSString *steam = [home stringByAppendingPathComponent:@"Library/Application Support/Steam"];
     NSMutableOrderedSet *libs = [NSMutableOrderedSet orderedSetWithObject:steam];
@@ -526,7 +528,7 @@ static NSRect window_in(NSView *v, ArtView *art) { return [v convertRect:art.bou
         NSTask *t = [NSTask new]; NSPipe *pipe = [NSPipe pipe];
         t.executableURL = [NSURL fileURLWithPath:[tools stringByAppendingPathComponent:@"python/bin/python3"]];
         t.arguments = @[[res stringByAppendingPathComponent:@"setup.py"], @"--game", game ?: @"", @"--root", root, @"--setup", res, @"--tools", tools, @"--config", config_path ?: [res stringByAppendingPathComponent:@"game.json"]];
-        t.environment = @{@"PATH": @"/usr/bin:/bin", @"HOME": NSHomeDirectory(), @"LANG": @"en_US.UTF-8"};
+        t.environment = @{@"PATH": @"/usr/bin:/bin", @"HOME": user_home(), @"LANG": @"en_US.UTF-8"};
         t.standardOutput = pipe; t.standardError = [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"];
         self->_task = t;
         __block NSMutableData *buf = [NSMutableData data]; __block NSString *lastError = nil; __block BOOL done = NO;
@@ -617,6 +619,23 @@ static NSRect window_in(NSView *v, ArtView *art) { return [v convertRect:art.bou
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
 - (void)applicationWillTerminate:(NSNotification *)n { if (_task.running) kill(-_task.processIdentifier, SIGTERM); }
+@end
+
+/* The app's menu gets "Licenses...", which opens Contents/Resources/Licenses (make_release.sh: licenses.py) in the Finder. The
+ * launch window and the setup window each make their own menu, so it is added when a window comes to the front. */
+@interface DSLicenses : NSObject @end
+@implementation DSLicenses
++ (NSURL *)folder { return [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Licenses" isDirectory:YES]; }
++ (void)load
+{
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        NSMenu *m = NSApp.mainMenu.itemArray.firstObject.submenu;
+        if (!m || [m indexOfItemWithTarget:self andAction:@selector(show:)] >= 0 || ![[self folder] checkResourceIsReachableAndReturnError:nil]) return;
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:@"Licenses\u2026" action:@selector(show:) keyEquivalent:@""]; it.target = self;
+        [m insertItem:it atIndex:0]; [m insertItem:NSMenuItem.separatorItem atIndex:1];
+    }];
+}
++ (void)show:(id)sender { [NSWorkspace.sharedWorkspace openURL:[self folder]]; }
 @end
 
 /* Called from main() when the app is opened normally. Returns 1 with the three paths set once the game is ready; otherwise

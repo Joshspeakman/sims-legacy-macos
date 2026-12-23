@@ -37,6 +37,12 @@
   "host_includes": ["third_party/vulkan/include"],
   "extra_obj_dirs": ["obj/spirv-cross"],
   "app_files": [],
+  "licenses": [
+    {"name": "SPIRV-Cross", "what": "turns the game's shaders into Metal's", "license": "Apache 2.0", "text": "third_party/spirv-cross/LICENSE", "dir": "spirv-cross"},
+    {"name": "Vulkan-Headers", "what": "the definitions behind the game's Vulkan calls", "license": "MIT (or Apache 2.0)", "text": "third_party/vulkan/LICENSE-MIT.txt", "dir": "vulkan"},
+    {"name": "MojoShader", "what": "a shader translator the runtime links", "license": "zlib", "text": "third_party/mojoshader/LICENSE.txt", "dir": "mojoshader"},
+    {"name": "minimp3", "what": "plays MP3 sound", "license": "CC0 1.0", "text": "third_party/minimp3/LICENSE", "dir": "minimp3"}
+  ],
   "link_flags": ["-lc++"],
   "frameworks": ["AppKit", "Metal", "QuartzCore", "GameController", "CoreText", "CoreGraphics", "CoreFoundation", "AudioToolbox", "CoreImage"],
   "style": "stone",
