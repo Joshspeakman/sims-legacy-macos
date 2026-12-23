@@ -444,7 +444,7 @@ IMPL(kernel32, SearchPathA)
  * guest's callback (uTimerID, uMsg, dwUser, 0, 0), or sets/pulses the event handle it was given ---- */
 int w32_spawn_service(void (*fn)(Ctx *, void *), void *arg);
 typedef struct MmTimer { uint32_t id, delay, fn, user, flags; volatile int killed; } MmTimer;
-static MmTimer *mm_timers[64];
+static MmTimer *mm_timers[64]; static pthread_mutex_t mm_lock = PTHREAD_MUTEX_INITIALIZER;
 static void mm_timer_run(Ctx *c, void *arg)
 {
     MmTimer *t = arg;
@@ -462,20 +462,29 @@ static void mm_timer_run(Ctx *c, void *arg)
         if (t->flags & 0x30) w32_event_signal(t->fn, 1);              /* TIME_CALLBACK_EVENT_SET / _PULSE */
         else { uint32_t a[5] = {t->id, 0, t->user, 0, 0}; w32_callback(c, t->fn, 5, a); }
     } while ((t->flags & 1) && !t->killed);                        /* TIME_PERIODIC */
+    /* a one-shot timer is over once it has fired, as is a killed one: its slot is free again (one re-armed from its own
+     * callback used up all 64, and the next found none) */
+    pthread_mutex_lock(&mm_lock); if (mm_timers[t->id] == t) mm_timers[t->id] = 0; pthread_mutex_unlock(&mm_lock);
+    free(t);
 }
 IMPL(winmm, timeSetEvent)                                              /* (delay, resolution, callback, user, flags) */
 {
-    int k = 1; while (k < 64 && mm_timers[k]) k++;
-    if (k == 64) RET(0, 5);
+    pthread_mutex_lock(&mm_lock);
+    static int last; int k = 0;
+    for (int n = 1; n < 64 && !k; n++) { int j = (last + n - 1) % 63 + 1; if (!mm_timers[j]) k = j; }   /* ids aren't reused at once */
+    if (!k) { pthread_mutex_unlock(&mm_lock); fprintf(stderr, "winmm: no free timer (63 running)\n"); RET(0, 5); }
     MmTimer *t = calloc(1, sizeof *t); t->id = (uint32_t)k; t->delay = ARG(0) ? ARG(0) : 1; t->fn = ARG(2); t->user = ARG(3); t->flags = ARG(4);
-    mm_timers[k] = t;
-    if (w32_spawn_service(mm_timer_run, t)) { mm_timers[k] = 0; free(t); RET(0, 5); }
+    mm_timers[k] = t; last = k;
+    pthread_mutex_unlock(&mm_lock);
+    if (w32_spawn_service(mm_timer_run, t)) { pthread_mutex_lock(&mm_lock); mm_timers[k] = 0; pthread_mutex_unlock(&mm_lock); free(t); RET(0, 5); }
     RET((uint32_t)k, 5);
 }
 IMPL(winmm, timeKillEvent)
 {
-    uint32_t k = ARG(0); if (k == 0 || k >= 64 || !mm_timers[k]) RET(97, 1);   /* MMSYSERR_INVALPARAM */
-    mm_timers[k]->killed = 1; mm_timers[k] = 0;                    /* the service thread lets go of it */
+    uint32_t k = ARG(0); pthread_mutex_lock(&mm_lock);
+    if (k == 0 || k >= 64 || !mm_timers[k]) { pthread_mutex_unlock(&mm_lock); RET(97, 1); }   /* MMSYSERR_INVALPARAM */
+    mm_timers[k]->killed = 1; mm_timers[k] = 0;                    /* the service thread lets go of it and frees it */
+    pthread_mutex_unlock(&mm_lock);
     RET(0, 1);
 }
 
