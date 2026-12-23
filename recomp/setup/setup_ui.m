@@ -470,7 +470,8 @@ static NSRect window_in(NSView *v, ArtView *art) { return [v convertRect:art.bou
 - (void)showFound:(NSString *)game
 {
     _found = game; _zone.hidden = YES; _bar.hidden = YES;
-    _title.stringValue = [NSString stringWithFormat:@"Found Version %@", found_version(game, _cfg)];
+    NSString *ver = found_version(game, _cfg);                                    /* "Found Version 1.14b", "Found The Sims Legacy Collection" */
+    _title.stringValue = [NSString stringWithFormat:ver.length && [NSCharacterSet.decimalDigitCharacterSet characterIsMember:[ver characterAtIndex:0]] ? @"Found Version %@" : @"Found %@", ver];
     _body.stringValue = [NSString stringWithFormat:@"Set it up now? This builds the game for your Mac and takes about %@ minutes.\nYour files aren't changed.", _cfg[@"minutes"]];
     _note.stringValue = game; _note.textColor = th_dim(_st);
     __weak SetupController *me = self; NSString *inbox = _inbox;

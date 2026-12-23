@@ -13,7 +13,7 @@
   "exe": "Sims.exe",
   "exe_sha256": {
     "b7c8765ed2383cbda8c047694d54a21d97895c8dae57dcc87716ca6e78b342e3": {
-      "version": "Legacy Collection (Steam build 17905164)",
+      "version": "The Sims Legacy Collection",
       "patch": [["steamstub.py", "{exe}", "{exe}"]]
     }
   },
@@ -45,7 +45,7 @@
   ],
   "link_flags": ["-lc++"],
   "frameworks": ["AppKit", "Metal", "QuartzCore", "GameController", "CoreText", "CoreGraphics", "CoreFoundation", "AudioToolbox", "CoreImage"],
-  "style": "stone",
+  "style": "suburb",
   "title": "THE SIMS",
   "art_url": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3314060/library_hero.jpg"
 }
