@@ -371,7 +371,8 @@ static NSRect window_in(NSView *v, ArtView *art) { return [v convertRect:art.bou
     _busy = NO; _found = nil; _zone.hidden = NO; _zone.enabled = YES; _bar.hidden = YES;
     _title.stringValue = @"Set Up";
     _body.stringValue = [NSString stringWithFormat:@"This app uses your own copy of the game. Nothing else to install.\n%@", _cfg[@"where"]];
-    _zone.line = [NSString stringWithFormat:@"Drop your %@ folder here\nor on the app's icon", _cfg[@"name"]]; _zone.needsDisplay = YES;
+    NSString *nm = _cfg[@"name"]; if ([nm hasPrefix:@"The "]) nm = [nm substringFromIndex:4];      /* "your Sims folder" */
+    _zone.line = [NSString stringWithFormat:@"Drop your %@ folder here\nor on the app's icon", nm]; _zone.needsDisplay = YES;
     _note.stringValue = problem ?: [NSString stringWithFormat:@"You can also put it in ~/Games/%@/Put Game Files Here.", _cfg[@"folder"]];
     _note.textColor = problem ? th_rgb(1, 0.60, 0.50) : th_dim(_st);
     __weak SetupController *me = self;
