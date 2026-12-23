@@ -26,6 +26,7 @@
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan.h>
 #include "../runtime/win32/w32.h"
+static void crashlog_exited(void);                 // crash_log.m, included below
 
 int  w32_prepare(const char *exe, const char *game_dir, const char *drive_c, const char *overlay);
 uint32_t w32_run(char *msg, size_t cap);
@@ -135,7 +136,7 @@ static void key_event(uint16_t code, int down, int repeat)
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
 /* the close button (Window mode): the game is asked to close, as Cmd-Q does, and shows its own Quit dialog */
-- (void)performClose:(id)sender { (void)sender; if (game_hwnd && game_running) post(0x10, 0, 0); else _exit(0); }
+- (void)performClose:(id)sender { (void)sender; if (game_hwnd && game_running) post(0x10, 0, 0); else { crashlog_exited(); _exit(0); } }
 @end
 @interface GameView : NSView @end
 @implementation GameView
@@ -373,7 +374,7 @@ void sims_screen(int test, int *w, int *h, int *dpi, double *scale, double *notc
  * game_thread ends the process. Before the game has a window: at once. */
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)s
 {
-    (void)s; if (!game_hwnd || !game_running) _exit(0);
+    (void)s; if (!game_hwnd || !game_running) { crashlog_exited(); _exit(0); }
     post(0x10, 0, 0); return NSTerminateCancel;
 }
 @end
@@ -395,13 +396,13 @@ static void show_report_alert_plain(NSString *title, NSString *path)
 static void report_from_last_session(const char *data)
 {
     NSString *dir = [NSString stringWithFormat:@"%s/CrashReports", data], *marker = [dir stringByAppendingPathComponent:@".last-shown"];
-    NSString *seen = [NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil] ?: @"";
-    NSString *newest = nil;
+    NSString *newest = nil;                                                   /* (this build's, not yet shown: crash_log.m) */
     for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil])
-        if (([f hasPrefix:@"crash-"] || ([f hasPrefix:@"hang-"] && ![f hasPrefix:@"hang-recovered-"])) && (!newest || [f compare:newest] == NSOrderedDescending)) newest = f;
-    if (!newest || [newest compare:seen] != NSOrderedDescending) return;
+        if (([f hasPrefix:@"crash-"] || ([f hasPrefix:@"hang-"] && ![f hasPrefix:@"hang-recovered-"])) && (!newest || [f compare:newest] == NSOrderedDescending) &&
+            !crashlog_shown(dir, f) && crashlog_ours([dir stringByAppendingPathComponent:f], @(DS_BUILD))) newest = f;
+    if (!newest) return;
     BOOL first = ![[NSFileManager defaultManager] fileExistsAtPath:marker];   /* (the first start with this check: older reports were seen) */
-    [newest writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    crashlog_mark_shown(dir, newest);
     if (first) return;
     show_report_alert([newest hasPrefix:@"hang-"] ? @"Last time, The Sims stopped responding." : @"Last time, The Sims stopped unexpectedly.",
                       [dir stringByAppendingPathComponent:newest]);
@@ -419,6 +420,7 @@ static void *game_thread(void *arg)
             [win orderOut:nil]; [NSApp setPresentationOptions:NSApplicationPresentationDefault];
             show_report_alert(@"The Sims stopped unexpectedly.", path);
         }
+        if (!path) crashlog_exited();   // a normal end: the crash watcher has no report to wait for (_exit runs no atexit handler)
         _exit((int)code);       // no teardown: the Vulkan device and the game's threads are still live
     });
     return 0;
