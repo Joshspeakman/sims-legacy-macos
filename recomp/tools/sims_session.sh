@@ -6,7 +6,7 @@
 #   shot NAME: requests a screenshot of the next presented frame -> work/session/NAME.png (waits for it)
 cd "$(dirname "$0")/.."
 S=work/${SESSION:-session}; mkdir -p $S
-G="${SIMS_GAME:-/mnt/de23fa52-e674-44dc-b668-d5ca17db46cf/SteamLibrary/steamapps/common/The Sims Legacy Collection}"
+G="${SIMS_GAME:-$HOME/.local/share/Steam/steamapps/common/The Sims Legacy Collection}"
 case "$1" in
 start)
   : > $S/cmd.txt

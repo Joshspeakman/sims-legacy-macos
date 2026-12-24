@@ -10,7 +10,7 @@ the Metal Mac host). Development is on Linux; the Mac build comes from the same 
 | Steam app | 3314060, build 17905164, `Sims.exe` SHA-256 `b7c8765e…42e3` (`build_sims.sh` checks it) |
 | Executable | MSVC 2022, linked 2025-03-28, 32-bit, base `0x400000`, image end `0xb02000`, static TLS, SEH4 |
 | Wrapper | SteamStub 3.1 (`.bind`): `.text` AES-256-CBC. `tools/steamstub.py` unwraps a copy (SHA-256 of the result `526add76…083b`, `editions.py` `sims`) |
-| Code | 40,022 functions, 96.1% of `.text`; SSE2 throughout, SSE4.1/AVX only behind CPU checks (the runtime reports an SSE2 CPU) |
+| Code | 39,946 functions, 96.1% of `.text`; SSE2 throughout, SSE4.1/AVX only behind CPU checks (the runtime reports an SSE2 CPU) |
 | DLLs | `gimex.dll` (EA image codecs) and `ijl10.dll` (Intel JPEG, links the system MSVCRT), both loaded by name; both want `0x60000000`, so ijl10 is lifted at `0x61000000` |
 | Graphics | Vulkan 1.0 + swapchain, 113 commands resolved through `vkGetInstanceProcAddr`; the game draws its sprites on the CPU, uploads them (`vkCmdCopyBufferToImage`) and composites them (about 100 draws a frame) |
 | Other | DirectSound (`dsound.dll` by name), crashpad (switched off), WinINet telemetry (offline), Steamworks flat API + interfaces |
@@ -92,6 +92,15 @@ extensions and layers. `vkCreateDevice` drops unavailable extensions and feature
 scripts), `recomp/host/vk_metal.mm` (the Vulkan the game uses, on Metal: SPIRV-Cross translates its shaders at run
 time; MoltenVK only with `SIMS_MOLTENVK=<libMoltenVK.dylib>`, for comparison), `recomp/host/launcher.m` (the launch
 window), `recomp/tools/build_mac_sims.sh` and `install.sh` (`--nightly` for the Nightly app).
+
+**The downloaded app.** `recomp/setup/make_release.sh <game folder> <tag>` builds "The Sims.app", `The-Sims.dmg` and
+`The-Sims.zip` in `~/ProjectBuilds/<clone's name>/release`. The app holds the runtime, the launch window, the recompiler
+scripts setup runs (`ship_tools.py`) and a toolkit (clang, lld, Python, Capstone: `make_toolkit.sh`); `setup.py` builds
+the game from the player's copy on their Mac, into `~/Games/The Sims`, and again by itself when an update changes those
+scripts. `check_release.py` fails the release for game code or files, pictures, a binary that needs a newer macOS than
+14.0, this Mac's home folder in a file, or a part without its license text (`licenses.py`; the texts of the toolkit are in
+`setup/licenses/`, the app's own list is `licenses` in `game.json`). `setup/dev/dropin_test.sh` installs a built app in a
+scratch home folder and starts the game.
 
 **Screen.** The Legacy Collection keeps its screen as a label, Options > Graphics > Resolution ("1920x1200 (14:9)",
 "1024x768 (4:3)"), saved as the last string of the `Optn` chunk of `UserData/Options.iff` and read at start-up. The

@@ -61,6 +61,13 @@ for name, sva, vs, ra, rs, fl in pe.sections:
         v = int.from_bytes(blob[k:k + 4], 'little')
         if TLO <= v < THI and v not in seeds and (near(k - 4, v) or near(k + 4, v)) and not codeptr(k - 2) and not codeptr(k + 2) \
                 and plausible(v): cands.setdefault(v, 'ptr2' + name)
+# Visual C++ C++-exception tables (cxx_eh.py): the frame handler stubs and the catch / unwind funclets they name are
+# entry points the C runtime calls through a register
+from cxx_eh import cxx_tables, continuations
+CXX = cxx_tables(pe, TLO, THI) if not relocated else {}
+for _st, _t in CXX.items():
+    seeds.setdefault(_st, 'eh stub')
+    for _h in _t['catches'] + _t['unwinds']: seeds.setdefault(_h, 'eh funclet')
 funcs = {}; work = list(seeds); ptrsrc = dict(seeds)
 jumptables = []; jt_unresolved = []; decode_fail = []
 def jumptable(i, prev):            # jmp dword ptr [reg*4 + table]: bound from a preceding cmp reg, N / ja
@@ -184,4 +191,12 @@ print('jump tables resolved %d, unresolved %d %s' % (len(jumptables), len(jt_unr
 print('SEH: functions writing fs:[0] %d, pushing fs:[0] %d; RaiseException call sites %d in functions %s' % (len(set(seh_set)), len(set(seh_push)), len(raise_calls), sorted({hex(f) for f, _ in raise_calls})))
 print('80-bit memory operands: %d %s' % (len(m80), m80[:8]))
 print('mnemonics:', ' '.join('%s:%d' % kv for kv in mix.most_common()))
-json.dump({'funcs': sorted(funcs), 'jumptables': jumptables, 'raise': raise_calls, 'seh_funcs': sorted(set(seh_push))}, open(sys.argv[2], 'w'))
+cxx_conts = {}                                     # stub -> where its function goes on after a catch block
+for _st, _t in CXX.items():
+    conts = sorted({v for h in _t['catches'] if h in funcs for v in continuations(funcs[h], TLO, THI)})
+    if conts: cxx_conts['0x%x' % _st] = conts
+if CXX: print('C++ EH: %d frame tables, %d catch and %d unwind funclets; %d functions continue after a catch (%d addresses)' % (
+    len(CXX), len({h for t in CXX.values() for h in t['catches']}), len({h for t in CXX.values() for h in t['unwinds']}),
+    len(cxx_conts), sum(map(len, cxx_conts.values()))))
+json.dump({'funcs': sorted(funcs), 'jumptables': jumptables, 'raise': raise_calls, 'seh_funcs': sorted(set(seh_push)),
+           'cxx_conts': cxx_conts}, open(sys.argv[2], 'w'))

@@ -2,8 +2,8 @@
  * protected) and RaiseException are dispatched like Windows does: through the thread's SEH chain (fs:[0]), then
  * UnhandledExceptionFilter and the game's top-level filter. The game relies on this: archive views are reserved
  * PAGE_NOACCESS and filled by its exception handler on first touch, which then continues execution.
- * Supported outcomes: ExceptionContinueExecution (the faulting access is retried) and continue-search. "Execute the
- * __except block" needs a non-local jump into recompiled code and is reported as fatal for now. */
+ * Supported outcomes: ExceptionContinueExecution (the faulting access is retried), continue-search, and going on at an
+ * __except block or after a C++ catch block: the C runtime's jump there reaches the function's landing pad (rt_call). */
 #include "w32.h"
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -14,6 +14,9 @@
 __thread Ctx *w32_cur_ctx;                     /* the guest context of this thread (set by thread entry points) */
 static __thread uint32_t exc_stack;            /* per-thread guest stack for running exception handlers */
 static __thread int exc_depth;
+/* Exceptions nest: a C++ catch block that rethrows raises the next one from inside the dispatch of the last */
+#define EXC_DEPTH 64
+#define EXC_STACK (0x9000u * (EXC_DEPTH + 1))
 int w32_protect_memory;
 extern uint32_t w32_unhandled_filter(void);
 
@@ -38,26 +41,46 @@ static uint32_t build(Ctx *c, uint32_t sp, uint32_t code, uint32_t flags, uint32
     *rec_out = rec; *ctx_out = cx;
     return ptrs;
 }
-static uint32_t ensure_exc_stack(void)
+static uint32_t ensure_exc_stack(const Ctx *c)
 {
-    if (!exc_stack) exc_stack = vm_alloc(0, 0x40000, 0x3000, 4);
-    return exc_stack + 0x40000 - 64 - (uint32_t)exc_depth * 0x9000;   /* nested exceptions get their own slice */
+    if (!exc_stack) exc_stack = vm_alloc(0, EXC_STACK, 0x3000, 4);
+    /* raised by a handler or a catch block, which run on this stack: below what it has used so far */
+    if (exc_depth && c->esp > exc_stack && c->esp <= exc_stack + EXC_STACK) return (c->esp - 64) & ~15u;
+    return exc_stack + EXC_STACK - 64 - (uint32_t)exc_depth * 0x9000;   /* else nested exceptions get their own slice */
 }
-/* A Visual C++ C++-exception frame handler: "mov eax, FuncInfo; jmp __CxxFrameHandler" with a FuncInfo magic number */
+/* A Visual C++ C++-exception frame handler: "mov eax, FuncInfo; jmp __CxxFrameHandler" with a FuncInfo magic number; a /GS
+ * build checks the frame's cookies first (mov edx, [esp + 8]; lea eax, [edx + n]; ...: tools/cxx_eh.py stub_entry) */
 static int cxx_frame_handler(uint32_t h)
 {
-    if (h < 0x1000 || G_MEM[h] != 0xb8 || G_MEM[h + 5] != 0xe9) return 0;
+    if (h < 0x1000) return 0;
+    if (G_MEM[h] == 0x90 && G_MEM[h + 1] == 0x90) h += 2;
+    if (rt_r32(G_MEM, h) == 0x0824548bu && G_MEM[h + 4] == 0x8d) {
+        uint32_t k = 5; while (k < 48 && !(G_MEM[h + k] == 0xb8 && G_MEM[h + k + 5] == 0xe9)) k++;
+        h += k;
+    }
+    if (G_MEM[h] != 0xb8 || G_MEM[h + 5] != 0xe9) return 0;
     uint32_t fi = rt_r32(G_MEM, h + 1);
     if (fi < 0x1000 || vm_page_state(fi) != 2) return 0;
     uint32_t magic = rt_r32(G_MEM, fi);
     return magic >= 0x19930520u && magic <= 0x19930522u;
 }
+/* the handler of the dispatcher's frame (see w32_dispatch): an exception handler at work raised another; during an unwind
+ * it is passed over (the dispatch skips such frames itself) */
+static void dispatcher_frame(Ctx *c) { RETC(1); }
+static uint32_t dispatcher_handler(void)
+{
+    static uint32_t t; static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m); if (!t) t = w32_thunk_register("exception dispatcher frame", dispatcher_frame); pthread_mutex_unlock(&m);
+    return t;
+}
 /* Returns 1 if execution may continue (a handler returned ExceptionContinueExecution or the top-level filter
  * returned EXCEPTION_CONTINUE_EXECUTION). */
 int w32_dispatch(Ctx *c, uint32_t code, uint32_t flags, uint32_t addr, int n, const uint32_t *info)
 {
-    if (exc_depth >= 6) { fprintf(stderr, "recomp: nested exceptions too deep (%s at %08x)\n", where(code), n > 1 ? info[1] : addr); return 0; }
-    uint32_t sp = ensure_exc_stack(); exc_depth++;
+    if (exc_depth >= EXC_DEPTH) { fprintf(stderr, "recomp: nested exceptions too deep (%s at %08x)\n", where(code), n > 1 ? info[1] : addr); return 0; }
+    uint32_t sp = ensure_exc_stack(c);
+    if (sp < exc_stack + 0x2000) { fprintf(stderr, "recomp: the exception stack is used up (%s at %08x)\n", where(code), n > 1 ? info[1] : addr); return 0; }
+    exc_depth++;
     static int seh_log = -1; if (seh_log < 0) seh_log = getenv("W32_SEHLOG") != 0;
     if (seh_log) fprintf(stderr, "recomp: dispatch %08x at %08x info %08x %08x (thread %x, depth %d)\n", code, addr, n > 0 ? info[0] : 0, n > 1 ? info[1] : 0, w32_tid(c), exc_depth);
     if (seh_log) {                                                              /* the chain, with each frame's state word */
@@ -75,11 +98,28 @@ int w32_dispatch(Ctx *c, uint32_t code, uint32_t flags, uint32_t addr, int n, co
      * otherwise turn the page fill into a rethrown exception. */
     extern int vm_page_state(uint32_t);
     int skip_cxx = code == EXCEPTION_ACCESS_VIOLATION && n > 1 && vm_page_state(info[1]) == 1;
+    uint32_t disp = dispatcher_handler(), dframe = rec - 0x20, nested = 0;
     for (uint32_t frame = rt_r32(G_MEM, c->fs_base); frame && frame != 0xffffffffu; frame = rt_r32(G_MEM, frame)) {
         uint32_t handler = rt_r32(G_MEM, frame + 4), a[4] = {rec, frame, cx, 0};
+        if (handler == disp) {                                                  /* an exception inside a handler */
+            /* as Windows' RtlDispatchException does: the dispatcher's frame answers "nested" and the search goes on with
+             * that frame's next, flagged EXCEPTION_NESTED_CALL until it is past the frame whose handler raised it. Visual
+             * C++ relinks the dispatcher's frame onto the frame it is handling, so that frame is asked again: a throw from
+             * a catch block reaches a try around it in the same function */
+            nested = rt_r32(G_MEM, frame + 8);
+            rt_w32(G_MEM, rec + 4, rt_r32(G_MEM, rec + 4) | 0x10);
+            if (seh_log) fprintf(stderr, "recomp:   nested: flagged until frame %08x\n", nested);
+            continue;
+        }
         if (skip_cxx && cxx_frame_handler(handler)) { if (seh_log) fprintf(stderr, "recomp:   frame %08x handler %08x: C++ frame passed over\n", frame, handler); continue; }
         h.esp = rec - 0x40;
+        /* Windows runs each handler under a frame of the dispatcher's own (ExecuteHandler): Visual C++'s frame handler takes
+         * fs:[0] at entry for that frame and links it back in after its unwind, and _JumpToContinuation pops it */
+        rt_w32(G_MEM, dframe, rt_r32(G_MEM, c->fs_base)); rt_w32(G_MEM, dframe + 4, disp); rt_w32(G_MEM, dframe + 8, frame);
+        rt_w32(G_MEM, c->fs_base, dframe);
         uint32_t r = w32_callback(&h, handler, 4, a);
+        rt_w32(G_MEM, c->fs_base, rt_r32(G_MEM, dframe));
+        if (nested && frame == nested) { rt_w32(G_MEM, rec + 4, rt_r32(G_MEM, rec + 4) & ~0x10u); nested = 0; }   /* past it */
         if (seh_log) fprintf(stderr, "recomp:   frame %08x handler %08x -> %u\n", frame, handler, r);
         if (r == 0) { ok = 1; break; }                                          /* ExceptionContinueExecution */
         if (r != 1) { fprintf(stderr, "recomp: SEH handler %08x returned %u (unsupported)\n", handler, r); break; }
@@ -88,7 +128,7 @@ int w32_dispatch(Ctx *c, uint32_t code, uint32_t flags, uint32_t addr, int n, co
         uint32_t f = w32_unhandled_filter();
         if (f) { uint32_t a = ptrs; h.esp = rec - 0x40; if (w32_callback(&h, f, 1, &a) == 0xffffffffu) ok = 1; }
     }
-    if (ok && rt_r32(G_MEM, cx + 0xb8) != addr)
+    if (ok && rt_r32(G_MEM, cx + 0xb8) != addr && !(code == 0x80000003u && rt_r32(G_MEM, cx + 0xb8) == addr + 1))   /* (a breakpoint resumed past its int3: where the recompiled code goes on anyway) */
         fprintf(stderr, "recomp: an exception handler changed the instruction pointer (%08x -> %08x): not supported\n", addr, rt_r32(G_MEM, cx + 0xb8));
     exc_depth--;
     return ok;
@@ -186,7 +226,7 @@ IMPL(kernel32, RaiseException)
  * with EH_UNWINDING, then pop them. */
 IMPL(kernel32, RtlUnwind)
 {
-    uint32_t target = ARG(0), recp = ARG(2), sp = ensure_exc_stack();
+    uint32_t target = ARG(0), recp = ARG(2), sp = ensure_exc_stack(c);
     uint32_t rec = recp ? recp : sp - 0x100;
     if (!recp) { memset(GP(rec), 0, 80); rt_w32(G_MEM, rec, 0xC0000027u); }
     rt_w32(G_MEM, rec + 4, rt_r32(G_MEM, rec + 4) | EH_UNWINDING);
@@ -201,8 +241,9 @@ IMPL(kernel32, RtlUnwind)
     c->eax = ARG(3); c->esp += 4 + 16;
 }
 
-/* an exception was handled by an __except block further up: the dispatch in progress is abandoned */
-void w32_seh_abandon(void) { exc_depth = 0; }
+/* an exception was handled by an __except or catch block further up: the dispatches begun since are abandoned */
+void w32_seh_abandon(int depth) { exc_depth = depth; }
+int w32_seh_depth(void) { return exc_depth; }
 
 /* CPU exceptions raised by recompiled code (illegal instruction, int n, int3): dispatched like hardware exceptions */
 int w32_raise_cpu_exception(Ctx *c, uint32_t pc, uint32_t code)

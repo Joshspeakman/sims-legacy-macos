@@ -8,9 +8,8 @@ The Sims Legacy Collection (Steam, 2025), statically recompiled from your own co
 draws with Vulkan, and the app runs that Vulkan directly on Metal: MoltenVK isn't needed. No Wine, no Rosetta, no
 emulator.
 
-Nothing from the game is in this repository. `install.sh` reads your Steam copy, recompiles its executable on your
-Mac, and builds an app that reads the game's data from your folder. Recompilation and play only read the game folder.
-The optional `--steamcmd` step downloads or updates files in its destination game folder.
+Nothing from the game is in this repository or in the download. The app builds the game on your Mac from your own copy:
+[download it](#install) and drop your game folder on it, or [build it from source](#build-from-source).
 
 The recompiler and Windows runtime come from the author's earlier ports
 ([dungeon-siege-macos](https://github.com/Joshspeakman/dungeon-siege-macos), then Dungeon Siege II and Fallout: New
@@ -25,8 +24,8 @@ Vegas).
 
 ## Status
 
-**Beta 1.** This is an early, playable beta. See the [release notes](https://github.com/Joshspeakman/sims-legacy-macos/releases/tag/beta-1)
-for installation instructions and known issues.
+**Beta.** This is an early, playable beta. The [release notes](https://github.com/Joshspeakman/sims-legacy-macos/releases)
+list what each version changes.
 
 The recompiled game runs the neighbourhood, Select a Family, Create a Family and Create a Sim, lots in live and buy
 mode (Sims walking, pie menus, visitors, day turning to night), saving, and music. A 40-minute run at the fastest
@@ -38,16 +37,12 @@ What's verified and how, and the Mac notes: [docs/SIMS-PORT.md](docs/SIMS-PORT.m
 
 ## What you need
 
-- **A Mac with Apple Silicon** (M1 or later). `install.sh` stops on an Intel Mac.
-- **macOS 13 or later** (the app's minimum). Development and testing were done on a recent macOS beta; older
-  versions haven't been tried.
-- **The Xcode command line tools**: `xcode-select --install`. They provide clang, git and python3.
-- **An internet connection while installing**: the build installs two Python packages (Capstone, Unicorn) into
-  `recomp/.venv`, and the launch window's artwork is downloaded from the game's Steam store page.
-- Build time and peak disk use have not been verified for a clean install. Allow room for your game files,
-  generated source and object files, the app, and additional update worktrees; time varies with the Mac. Normal installs
-  redo the whole recompilation.
-- **Your own copy of The Sims Legacy Collection from Steam**, exactly the build below.
+- **A Mac with Apple Silicon** (M1 or later).
+- **macOS 14 or later.** Development and testing were done on a recent macOS beta; older versions haven't been tried.
+- **Your own copy of The Sims Legacy Collection from Steam** (the Windows version), exactly the build below.
+- **Disk space**: the app keeps its own copy of the game (3.4 GB). On the same disk as your copy it takes almost none
+  (macOS shares the data); setup needs about 2 GB more while it runs.
+- Building from source also needs the Xcode command line tools: see [Build from source](#build-from-source).
 
 ### The supported game build
 
@@ -70,7 +65,7 @@ Use a complete Windows installation of the Legacy Collection. The available rout
 
 - **Copy it from a Windows PC:** copy the whole folder `steamapps/common/The Sims Legacy Collection` to the Mac, for
   example to `~/Games/The Sims Legacy Collection`.
-- **A CrossOver or Whisky Steam library:** `install.sh` finds the game there by itself (see below).
+- **A CrossOver or Whisky Steam library:** the app's Search button finds the game in CrossOver's, `install.sh` in both.
 - **SteamCMD:** `./install.sh --steamcmd "YOUR_STEAM_USERNAME"` downloads the Windows build you own. It needs
   `steamcmd` on your `PATH` (Valve's [SteamCMD for macOS](https://developer.valvesoftware.com/wiki/SteamCMD#macOS), or
   `brew install --cask steamcmd`). SteamCMD asks for your password and Steam Guard code itself; nothing is stored by
@@ -92,11 +87,29 @@ drives.
 ### About the Steam wrapper
 
 Steam ships `Sims.exe` wrapped in SteamStub 3.1 (its code is encrypted). To recompile it, the build removes the wrapper
-from a **copy** in the build folder (`recomp/work/sims/`, git-ignored), using `recomp/tools/steamstub.py`. Your game
-folder is not modified. This is only for recompiling a copy you bought. The installed app contains that unwrapped copy,
-so it is for your own Mac: don't share it.
+from a **copy**, using `recomp/tools/steamstub.py`. Your game folder is not modified. This is only for recompiling a copy
+you bought. That unwrapped copy stays on your Mac: in `~/Games/The Sims/recomp` with the downloaded app, in the build
+folder (`recomp/work/sims/`, git-ignored) and inside the installed app when you build from source. Don't share those.
 
 ## Install
+
+1. Download `The-Sims.dmg` from the [newest release](https://github.com/Joshspeakman/sims-legacy-macos/releases) and open
+   it. Drag **The Sims** to Applications.
+2. Open The Sims. macOS stops it the first time, because the app isn't signed with a paid Apple developer certificate:
+   click Done, open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. This is needed once.
+3. Drop your game folder (the one holding `Sims.exe`) on the window, or use **Choose...** or **Search**. The app checks the
+   folder, shows what it found, and builds the game when you press **Set Up**. This happens once.
+4. The launch window opens. Press Play.
+
+The game goes in `~/Games/The Sims`; your own game folder is only read. `The-Sims.zip` holds the same app, for the app's
+own updates.
+
+## Build from source
+
+This makes a separate app, **The Sims Legacy Native**, with its own data folder. It needs the Xcode command line tools
+(clang, git and python3) and an internet connection: the build installs two Python packages (Capstone, Unicorn) into
+`recomp/.venv`, and the launch window's artwork is downloaded from the game's Steam store page. `install.sh` stops on an
+Intel Mac.
 
 ```sh
 xcode-select --install                     # once, if you don't have the command line tools
@@ -125,6 +138,12 @@ Environment variables for the build: `SIMS_ANY_BUILD=1` (accept another Steam bu
 compile jobs; default all cores).
 
 ## Where things go
+
+The downloaded app keeps everything in `~/Games/The Sims`: the game's files (`game-files`), the built game (`recomp`),
+your neighbourhoods (`drive_c/Users/player/Saved Games/Electronic Arts/The Sims 25`), `launcher.plist`, `SimsNative.log`
+and `CrashReports`.
+
+With an app built from source:
 
 | What | Where |
 |---|---|
@@ -167,7 +186,11 @@ ask the game to quit, so it shows its own "Quit?" dialog.
 
 ## Updating
 
-**From the app:** the launch window's **Updates** row asks GitHub for the newest commit of the branch the app follows
+**The downloaded app:** the launch window's **Updates** row asks GitHub for the newest release, betas included. Press it to
+download that version and replace the app. If the new version changes the game's code, the app builds the game again the
+next time it opens. Saves and settings are kept.
+
+**An app built from source:** the **Updates** row asks GitHub for the newest commit of the branch the app follows
 (`main` for The Sims Legacy Native, `nightly` for The Sims Legacy Nightly). Press it to update: it fetches that branch
 into a worktree inside the clone you installed from (`build/stable` or `build/nightly`), rebuilds the app from your own
 game copy with the same game, app and data folders, and reinstalls it. Saves and settings are kept. For this to work,
@@ -178,6 +201,11 @@ password.
 folders. For Nightly, keep the clone on `nightly` and include `--nightly`; the flag alone does not switch branches.
 
 ## Uninstall
+
+The downloaded app: delete The Sims from Applications, then `~/Games/The Sims`. That folder holds your neighbourhoods; to
+keep them, copy `drive_c/Users/player/Saved Games` out of it first.
+
+An app built from source:
 
 1. Delete `~/Applications/The Sims Legacy Native.app` (and `The Sims Legacy Nightly.app`).
 2. Delete the clone (it holds the build folder).
@@ -196,12 +224,13 @@ Recompilation and play leave the game folder unchanged; `--steamcmd` downloads o
   pets, and a whole Sim life (jobs, skills, ageing).
 - Compared with the original so far: the starting neighbourhood, the Newbie home by day and night, and a pool in
   Build/Buy. Expansion destinations, larger households, live swimming and night pool lighting haven't been compared.
-- The log in the data folder isn't rotated; delete it if it grows large.
+- With an app built from source, the log in the data folder isn't rotated; delete it if it grows large.
 
 ## Troubleshooting
 
 | Message or symptom | What to do |
 |---|---|
+| "The Sims" can't be opened, or Apple could not verify it | See step 2 of [Install](#install). |
 | `not the Steam Sims.exe this port was made with (build 17905164)` | Your copy isn't the supported Steam build, or Steam updated the game. `SIMS_ANY_BUILD=1 ./install.sh ...` tries it anyway. |
 | `the game folder has no ...` | Point `--game-dir` at a complete install (the folder holding `Sims.exe`). |
 | `steamcmd is missing` | Install SteamCMD (see above), or copy the game folder instead. |
@@ -226,7 +255,7 @@ submit yourself (it needs a GitHub account). With the setting off, crashes are h
 
 - `recomp/tools/steamstub.py` undoes the Steam wrapper on a copy of `Sims.exe` in the build folder (the code section
   is AES-encrypted by SteamStub 3.1; the key is in the stub's header).
-- `recomp/tools/analyze.py` and `lift.py` turn the executable into one C function per original function (40,022 of
+- `recomp/tools/analyze.py` and `lift.py` turn the executable into one C function per original function (39,946 of
   them, 96.1% of the code), along with the game's own `gimex.dll` and `ijl10.dll`; clang compiles them for arm64.
 - `recomp/runtime/win32` implements the Windows APIs the game uses (kernel32, user32, gdi32, advapi32, winmm,
   DirectSound, the C runtime's Vista-era synchronisation, an offline Steam that owns the game, ...).
@@ -279,6 +308,11 @@ games.
 
 The aim is straightforward native builds without unwanted extras or a stack of translation layers. Forks and
 improvements are welcome.
+
+## Licenses
+
+The port's own code is under the [MIT License](LICENSE). The downloaded app carries the license of everything in it: The
+Sims menu > **Licenses...** opens the folder. What it holds is listed in [NOTICE.md](NOTICE.md).
 
 ## Legal
 

@@ -283,7 +283,10 @@ void   rt_frstor(Ctx *c, uint32_t a);
 /* ---- SEH landing pads: functions with __try/__except register one when they install their SEH frame; when the
  * exception dispatcher transfers control to one of their __except blocks, execution resumes in that function ---- */
 #include <setjmp.h>
-typedef struct RtSehPad { jmp_buf jb; uint32_t frame, target; const uint32_t *handlers; struct RtSehPad *next; Ctx *c; } RtSehPad;
+/* C++ catch continuations (tools/cxx_eh.py) are pads too (cxx = 1): _JumpToContinuation restores the owning frame's
+ * ebp before it jumps, so a recursive function's frames are told apart by ebp */
+typedef struct RtSehPad { jmp_buf jb; uint32_t frame, target, ebp; int cxx, depth; const uint32_t *handlers; struct RtSehPad *next; Ctx *c; } RtSehPad;
+void    *rt_sj_site(Ctx *c);                      /* rt.c: the host jmp_buf of a call of the program's own _setjmp3 (lift.py) */
 void rt_seh_push(RtSehPad *p);
 void rt_seh_pop(RtSehPad *p);
 

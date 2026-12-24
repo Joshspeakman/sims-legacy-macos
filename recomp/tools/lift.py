@@ -41,10 +41,20 @@ RET_FORMS = ('repz ret', 'rep ret', 'bnd ret')
 
 class Lifter:
     hooks = {}; overrides = {}; guest_flow = False
+    cxx_conts = {}; cxx_cont_set = frozenset(); setjmp3 = 0; no_pad = []; called = frozenset()
     def __init__(self, exe, analysis):
         self.pe = PE(exe); self.TLO, self.THI, self.code = code_range(self.pe)
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); self.md.detail = True
         a = json.load(open(analysis)); self.funcs = set(a['funcs'])
+        self.cxx_conts = {int(k, 16): v for k, v in a.get('cxx_conts', {}).items()}   # C++ EH stub -> continuations (cxx_eh.py)
+        self.cxx_cont_set = {v for vs in self.cxx_conts.values() for v in vs}
+        # a continuation is code inside the function that owns the catch, reached by the function's own flow too: not a
+        # function of its own (analysis seeds it from the funclet's "mov eax, <continuation>"), or that flow would leave
+        # the owner as a tail call and drop its landing pad
+        self.funcs -= self.cxx_cont_set
+        self.setjmp3 = find_setjmp3(self.TLO, self.code)              # a linked-in _setjmp3: see call()
+        if self.setjmp3: self.funcs -= call_returns(self.TLO, self.code, self.setjmp3)
+        self.called = call_targets(self.TLO, self.code) & self.funcs
         self.imports = sorted(self.pe.imports.items())                # [(iat_va, 'DLL!name')]
         self.imp_index = {va: k for k, (va, _) in enumerate(self.imports)}
         self.cache = {}; self.unsup = collections.Counter(); self.unres_jt = []; self.internal = []; self.discovered = []; self.tail_edges = collections.defaultdict(set); self.scc_of = {}
@@ -231,6 +241,10 @@ class Lifter:
         order = sorted(insns); out = []
         for k in range(len(order) - 1):
             a, b = insns[order[k]], insns[order[k + 1]]
+            # C++ EH (cxx_eh.py): push <frame handler stub> in the prologue, or mov eax, <stub>; call __EH_prolog3*. The
+            # function's catch blocks return addresses in it to go on at
+            stub = a.operands[-1].imm & 0xffffffff if a.mnemonic in ('push', 'mov') and a.operands[-1].type == X.X86_OP_IMM else None
+            if stub in self.cxx_conts and (a.mnemonic == 'push' or a.op_str.startswith('eax, ') and b.mnemonic == 'call'): out += self.cxx_conts[stub]
             if a.mnemonic == 'push' and b.mnemonic == 'push' and a.operands[0].type == X.X86_OP_IMM and b.operands[0].type == X.X86_OP_IMM \
                     and (b.operands[0].imm & 0xffffffff) == self.SEH_HANDLER3:
                 out += self.scope_handlers(a.operands[0].imm & 0xffffffff, 0, 0xffffffff)
@@ -254,8 +268,16 @@ class Lifter:
         # Flat guest blocks return to the dispatcher at every CALL. A C stack
         # landing pad cannot remain registered after such a block returns.
         seh = [] if self.guest_flow else self.seh_handlers(insns)
-        if seh: insns = self.collect(f, seh)
-        self.cur_seh = set(seh)
+        own = set(seh); pads = 0
+        while seh:
+            insns = self.collect(f, own)
+            # analysis may take an address inside the function for one of its own (a data word that looks like a pointer).
+            # Going on there as a tail call would drop the landing pad, so what the function's own flow reaches and
+            # nothing calls stays part of it
+            more = {t for t in self.exits(insns) if t in self.funcs and t not in own and f < t < f + 0x10000 and t not in self.called}
+            if not more: break
+            own |= more
+        self.cur_seh = own
         order = sorted(insns)
         labels = {f}
         for va in order:
@@ -272,7 +294,7 @@ class Lifter:
         if not order:
             out.append('    SPILL; rt_unhandled(c, 0x%08xu, "no decoded instructions at code target");\n' % f)
         if seh:
-            labels.update(seh)
+            labels.update(t for t in own if t in insns)
             out.append('    RtSehPad seh_pad;\n')
         if order and order[0] != f: out.append('    goto L_%08x;\n' % f)     # code before the entry point (reached by jumps)
         callees = set()
@@ -299,7 +321,7 @@ class Lifter:
                     if q and q.mnemonic not in JUNK and self.code_pointer(nxt):
                         callees.add(nxt)
         for k, va in enumerate(order):
-            i = insns[va]
+            i = insns[va]; self.cur_va = va
             if va in labels: out.append('L_%08x:;\n' % va)
             try:
                 body = self.emit(i, f, insns, callees)
@@ -312,10 +334,12 @@ class Lifter:
                     body = 'SPILL; rt_unhandled(c, 0x%08xu, "%s"); /* %s %s */' % (va, str(e).replace('"', ''), i.mnemonic, i.op_str)
             prev = insns.get(order[k - 1]) if k else None
             if seh and (i.mnemonic == 'mov' and (i.op_str == 'dword ptr fs:[0], esp' or         # _except_handler3 frames
-                                                 i.op_str == 'dword ptr fs:[0], eax' and prev and prev.mnemonic == 'lea' and prev.op_str == 'eax, [ebp - 0x10]')  # SEH4 inline
-                        or i.mnemonic == 'call' and i.operands[0].type == X.X86_OP_IMM and (i.operands[0].imm & 0xffffffff) in self.SEH_PROLOG4):
-                cases = ' '.join('case 0x%08xu: goto L_%08x;' % (h, h) for h in seh)
-                body += (' { static const uint32_t seh_h[] = {%s, 0}; seh_pad.frame = esp; seh_pad.handlers = seh_h; seh_pad.c = c; SPILL; rt_seh_push(&seh_pad);'
+                                                 i.op_str == 'dword ptr fs:[0], eax' and prev and prev.mnemonic == 'lea' and prev.op_str in ('eax, [ebp - 0x10]', 'eax, [ebp - 0xc]'))  # SEH4 inline; C++ EH
+                        or i.mnemonic == 'call' and i.operands[0].type == X.X86_OP_IMM and ((i.operands[0].imm & 0xffffffff) in self.SEH_PROLOG4
+                            or prev and prev.mnemonic == 'mov' and prev.op_str.startswith('eax, 0x') and (prev.operands[1].imm & 0xffffffff) in self.cxx_conts)):   # __EH_prolog3*
+                cases = ' '.join('case 0x%08xu: goto L_%08x;' % (h, h) for h in seh); pads += 1
+                cxx = int(all(h in self.cxx_cont_set for h in seh))   # C++ continuations: matched by frame (ebp), see rt_call
+                body += (' { static const uint32_t seh_h[] = {%s, 0}; seh_pad.frame = esp; seh_pad.ebp = ebp; seh_pad.cxx = ' + str(cxx) + '; seh_pad.handlers = seh_h; seh_pad.c = c; SPILL; rt_seh_push(&seh_pad);'
                          ' if (_setjmp(seh_pad.jb)) { RELOAD; switch (seh_pad.target) { %s } } }') % (', '.join('0x%08xu' % h for h in seh), cases)
             if seh:   # leaving the function (return or tail call) drops its landing pad
                 body = re.sub(r'SPILL; ((?:f_[0-9a-f]{8}\(c\)|rt_call\(c, t\)|rt_import\(c, \d+\)); )?return;', lambda m: 'rt_seh_pop(&seh_pad); ' + m.group(0), body)
@@ -333,6 +357,7 @@ class Lifter:
                 if seh: g = re.sub(r'SPILL; (f_[0-9a-f]{8}\(c\); )?return;', lambda m: 'rt_seh_pop(&seh_pad); ' + m.group(0), g)
                 out.append('    ' + g + '\n')
         out.append('}\n')
+        if seh and not pads: self.no_pad.append(f)              # it has handlers, and its prologue wasn't recognised
         src = ''.join(out)
         if self.scc_of.get(f) is not None:
             src = src.replace('void f_%08x(Ctx *c)' % f, 'void b_%08x(Ctx *c)' % f, 1)
@@ -341,14 +366,43 @@ class Lifter:
             src = ''.join('void b_%08x(Ctx *c);\n' % m for m in members if m != f) + src + \
                   'void f_%08x(Ctx *c)\n{\n    uint32_t t = 0x%08xu;\n    do { c->tc = 0; switch (t) { %s } t = c->tc; } while (t);\n}\n' % (f, f, disp)
         return src, callees
+    def exits(self, insns):
+        """where control goes from these instructions without a call: jump targets, and what comes after the last of a run"""
+        out = set()
+        for va, i in insns.items():
+            mn = i.mnemonic
+            if i.operands and i.operands[0].type == X.X86_OP_IMM and (mn[0] == 'j' or mn.startswith('loop')): out.add(i.operands[0].imm & 0xffffffff)
+            elif mn == 'jmp' and self.jt_cache.get(va): out.update(self.jt_cache[va][1])
+            if self.falls_through(i): out.add(va + i.size)
+        return out - insns.keys()
     def falls_through(self, i):
         mn = i.mnemonic
         if mn == 'call' and self.guest_flow: return False
         if mn in ('jmp', 'ret', 'retf', 'int3', 'hlt', 'ud2') + RET_FORMS: return False
         if mn in JUNK and mn not in ('lock', 'wait'): return False
         return True
+    SPIN_OK = {'mov', 'movzx', 'movsx', 'test', 'cmp', 'and', 'or', 'xor', 'add', 'sub', 'inc', 'dec', 'pause', 'nop', 'lea'}
+    def spin_loop(self, t, insns):
+        """is the backward jump to t (from the instruction being lifted) a spin loop: a few instructions that read memory but
+        never write it or call (a wait on a flag another thread sets)? Its reads must come from memory each time round:
+        the compiler may otherwise keep the first one in a register and spin for ever"""
+        cur = getattr(self, 'cur_va', None)
+        if cur is None or t > cur: return False
+        body = [a for a in insns if t <= a <= cur]
+        if not body or len(body) > 8: return False
+        reads = False
+        for a in body:
+            i = insns[a]; mn = i.mnemonic
+            if a == cur: continue                          # the jump itself
+            if mn not in self.SPIN_OK: return False
+            ops = i.operands
+            if ops and ops[0].type == X.X86_OP_MEM and mn not in ('cmp', 'test', 'lea'): return False   # a store
+            if any(o.type == X.X86_OP_MEM for o in ops) and mn != 'lea': reads = True
+        return reads
     def goto(self, t, f, insns, callees):
-        if t in insns and (t == f or t not in self.funcs or t in getattr(self, 'cur_seh', ())): return 'goto L_%08x;' % t
+        if t in insns and (t == f or t not in self.funcs or t in getattr(self, 'cur_seh', ())):
+            if self.spin_loop(t, insns): return '__asm__ volatile("" ::: "memory"); goto L_%08x; /* spin */' % t
+            return 'goto L_%08x;' % t
         if self.guest_flow and self.TLO <= t < self.THI:
             callees.add(t)
             return 'c->tc = 0x%08xu; SPILL; return;' % t
@@ -688,7 +742,10 @@ class Lifter:
         if o.type == X.X86_OP_IMM:
             t = o.imm & 0xffffffff
             if not (self.TLO <= t < self.THI): return push + 'rt_unhandled(c, 0x%08xu, "call outside code");' % t
-            callees.add(t); return '%sf_%08x(c); RELOAD;' % (push, t)
+            callees.add(t)
+            if t == self.setjmp3:       # the C runtime's longjmp returns here a second time: rt_call finds this site (rt_sj_site)
+                return '%sif (!_setjmp(*(jmp_buf *)rt_sj_site(c))) f_%08x(c); RELOAD;' % (push, t)
+            return '%sf_%08x(c); RELOAD;' % (push, t)
         if o.type == X.X86_OP_MEM and not o.mem.base and not o.mem.index and (o.mem.disp & 0xffffffff) in self.imp_index:
             k = self.imp_index[o.mem.disp & 0xffffffff]
             return '%srt_import(c, %d); RELOAD; /* %s */' % (push, k, self.pe.imports[o.mem.disp & 0xffffffff])
@@ -853,6 +910,28 @@ def find_except_handler4(path):
     if not c: return 0, ()
     h = max(c, key=lambda k: len(c[k])); return h, tuple(c[h])
 
+def find_setjmp3(lo, code):
+    """the C runtime's _setjmp3 when it is linked into the image (an imported one is the runtime's): mov edx, [esp + 4];
+    mov [edx], ebp; mov [edx + 4], ebx; mov [edx + 8], edi; mov [edx + 0xc], esi; mov [edx + 0x10], esp; 0 if there is none"""
+    k = code.find(bytes.fromhex('8b54240489 2a895a04897a08897 20c896210'.replace(' ', '')))
+    return lo + k if k >= 0 else 0
+def call_returns(lo, code, target):
+    """the return address of every direct call of `target`"""
+    out = set(); k = code.find(b'\xe8')
+    while 0 <= k <= len(code) - 5:
+        if (lo + k + 5 + struct.unpack_from('<i', code, k + 1)[0]) & 0xffffffff == target: out.add(lo + k + 5)
+        k = code.find(b'\xe8', k + 1)
+    return out
+
+def call_targets(lo, code):
+    """where every direct call (E8) in the image leads, whatever the byte really is: a superset"""
+    n = len(code); out = set(); k = code.find(b'\xe8')
+    while 0 <= k <= n - 5:
+        t = k + 5 + struct.unpack_from('<i', code, k + 1)[0]
+        if 0 <= t < n: out.add(lo + t)
+        k = code.find(b'\xe8', k + 1)
+    return out
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('exe'); ap.add_argument('analysis'); ap.add_argument('outdir')
@@ -932,5 +1011,6 @@ def main():
     print('unsupported:', dict(L.unsup.most_common(40)))
     print('jump tables bounded heuristically: %d' % len(set(L.unres_jt)))
     print('functions discovered while lifting: %d' % len(L.discovered))
+    if L.no_pad: print('warning: %d functions with exception handlers and no known prologue: %s' % (len(L.no_pad), ' '.join('%x' % x for x in L.no_pad[:20])))
     print('internal errors: %d %s' % (len(L.internal), L.internal[:10]))
 if __name__ == "__main__": main()

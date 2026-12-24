@@ -19,7 +19,7 @@ recomp/build_sims.sh "/path/to/The Sims Legacy Collection/Sims.exe"   # -> recom
 ```
 
 `build_sims.sh` checks `Sims.exe` (Steam build 17905164, SHA-256 `b7c8765e…42e3`; `SIMS_ANY_BUILD=1` accepts another),
-unwraps Steam's SteamStub 3.1 wrapper from a copy (`tools/steamstub.py`), then analyses (`tools/analyze.py`: 40,022
+unwraps Steam's SteamStub 3.1 wrapper from a copy (`tools/steamstub.py`), then analyses (`tools/analyze.py`: 39,946
 functions, 96.1% of `.text`), lifts (`tools/lift.py --game sims`), does the same for `gimex.dll` and `ijl10.dll`
 (`ijl10.dll` is lifted from a copy relocated to `0x61000000` by `tools/rebase_pe.py`), compiles everything with clang
 (`SIMS_BUILD_JOBS=n` parallel jobs) and links it with the runtime (`tools/build_runtime.sh`; on the Mac
@@ -50,7 +50,9 @@ functions, 96.1% of `.text`), lifts (`tools/lift.py --game sims`), does the same
 - **x87:** eight doubles with TOP and the control/status words; transcendentals use the host math library.
 - **Indirect calls and jumps:** an address to function table; jump tables become `switch` statements; imports go
   through `rt_import`.
-- **Exceptions:** SEH4 through the game's own handlers.
+- **Exceptions:** SEH4 and C++ exceptions through the game's own handlers and C runtime. `tools/cxx_eh.py` reads Visual
+  C++'s frame tables; a function that catches registers a landing pad where it goes on after the catch block. The
+  linked-in `longjmp` (libpng, libjpeg) lands the same way.
 - **CPU:** `cpuid` reports an SSE2-only CPU, so the executable's SSE4.1 and AVX paths are never taken. Instructions the
   lifter doesn't support become traps that name their address.
 - **Vulkan memory:** the game's mapped memory is shared with the GPU (on the Mac, guest pages as Metal buffers); see
@@ -61,7 +63,8 @@ functions, 96.1% of `.text`), lifts (`tools/lift.py --game sims`), does the same
 - Test mode: `DS_TEST=1` (a test window, no launch window), `DS_RESOLUTION=WxH`, `DS_SCRIPT` and `DS_CMDFILE`
   (scripted input), `W32_VK_SHOT`/`W32_VK_SHOT_AT` (screenshots), `W32_TRACE=<file>`; the full list is under
   "Testing" in [docs/SIMS-PORT.md](../docs/SIMS-PORT.md).
-- `tests/sims_smoke.py`: a first check of a build (a fresh data folder to the neighbourhood).
+- `tests/sims_smoke.py`: a first check of a build (a fresh data folder to the neighbourhood). `--catches` runs C++ catch
+  blocks and longjmp in the game's own code instead (`tests/sims_catch_test.c`).
 - `tests/check_vk_fences.sh`: the Metal backend's fence waits under AddressSanitizer/UBSan (`SANITIZE=thread` for
   ThreadSanitizer); no game files needed.
 - `tests/check_linux.sh`: the Linux checks run in CI.

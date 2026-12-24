@@ -45,4 +45,5 @@ python3 recomp/tests/edition_test.py
 
 if [[ -x recomp/.venv/bin/python ]]; then
     recomp/.venv/bin/python recomp/tests/lift_flow_test.py
+    recomp/.venv/bin/python recomp/tests/lift_pads_test.py
 fi
