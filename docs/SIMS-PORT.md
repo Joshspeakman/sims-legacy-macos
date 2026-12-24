@@ -94,11 +94,13 @@ time; MoltenVK only with `SIMS_MOLTENVK=<libMoltenVK.dylib>`, for comparison), `
 window), `recomp/tools/build_mac_sims.sh` and `install.sh` (`--nightly` for the Nightly app).
 
 **The downloaded app.** `recomp/setup/make_release.sh <game folder> <tag>` builds "The Sims.app", `The-Sims.dmg` and
-`The-Sims.zip` in `~/ProjectBuilds/<clone's name>/release`. The app holds the runtime, the launch window and a toolkit
-(clang, lld, Python, Capstone: `make_toolkit.sh`); `setup.py` builds the game from the player's copy on their Mac, into
-`~/Games/The Sims`. `check_release.py` fails the release for game code or files, pictures, a binary that needs a newer
-macOS than 14.0, this Mac's home folder in a file, or a part without its license text (`licenses.py`; the texts of the
-toolkit are in `setup/licenses/`, the app's own list is `licenses` in `game.json`).
+`The-Sims.zip` in `~/ProjectBuilds/<clone's name>/release`. The app holds the runtime, the launch window, the recompiler
+scripts setup runs (`ship_tools.py`) and a toolkit (clang, lld, Python, Capstone: `make_toolkit.sh`); `setup.py` builds
+the game from the player's copy on their Mac, into `~/Games/The Sims`, and again by itself when an update changes those
+scripts. `check_release.py` fails the release for game code or files, pictures, a binary that needs a newer macOS than
+14.0, this Mac's home folder in a file, or a part without its license text (`licenses.py`; the texts of the toolkit are in
+`setup/licenses/`, the app's own list is `licenses` in `game.json`). `setup/dev/dropin_test.sh` installs a built app in a
+scratch home folder and starts the game.
 
 **Screen.** The Legacy Collection keeps its screen as a label, Options > Graphics > Resolution ("1920x1200 (14:9)",
 "1024x768 (4:3)"), saved as the last string of the `Optn` chunk of `UserData/Options.iff` and read at start-up. The
