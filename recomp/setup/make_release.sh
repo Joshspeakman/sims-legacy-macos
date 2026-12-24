@@ -57,10 +57,10 @@ for g in $(j dylibs); do mkdir -p "$A/Contents/Frameworks"; cp -a "$DEPS"/lib/$g
 [ -n "${SUITE_APP:-}" ] || { sed -e "s|@REPO@|$(j release_repo)|; s|@ASSET@|$SLUG.zip|" "$S/update.sh" > "$A/Contents/MacOS/update"; chmod +x "$A/Contents/MacOS/update"; }
 echo "== setup files"
 R="$A/Contents/Resources/setup"; mkdir -p "$R/tools" "$R/runtime" "$R/lists"
-cp "$S/setup.py" "$S/game_tls.c" "$R/"; cp -R "$S/include" "$R/include"; cp "$HERE"/tools/*.py "$R/tools/"; cp "$HERE"/runtime/rt*.h "$R/runtime/"; cp "$TK" "$R/toolkit.tar.xz"
+cp "$S/setup.py" "$S/game_tls.c" "$R/"; cp -R "$S/include" "$R/include"; python3 "$S/ship_tools.py" "$HERE" "$GJ" "$R/tools"; cp "$HERE"/runtime/rt*.h "$R/runtime/"; cp "$TK" "$R/toolkit.tar.xz"
 RH=(); for f in $(j runtime_headers); do RH+=("$HERE/$f"); cp "$HERE/$f" "$R/runtime/"; done   # more headers the game's generated code includes (Homeworld: macho_tab.h)
 H="$(j art_helper)"; if [ -n "$H" ]; then mkdir -p "$R/bin"; clang -O2 -fobjc-arc -framework AppKit -framework CoreImage "$HERE/tools/$H" -o "$R/bin/$(basename "$H" .m)"; fi   # an art step's compiled half (the player's Mac has no SDK)
-CODE="$(cat "$HERE"/tools/*.py "$HERE"/runtime/rt*.h ${RH[@]+"${RH[@]}"} "$S"/include/* "$S/game_tls.c" | shasum -a 256 | cut -d' ' -f1)"
+CODE="$(cat "$R"/tools/*.py "$HERE"/runtime/rt*.h ${RH[@]+"${RH[@]}"} "$S"/include/* "$S/game_tls.c" | shasum -a 256 | cut -d' ' -f1)"
 CFG="$R/game.json"; [ -z "${SUITE_APP:-}" ] || CFG="$R/$BIN.json"   # a suite: one per game binary (setup_ui.m game_config)
 python3 - "$GJ" "$CFG" "$CODE" "$TAG" <<'PY'
 import json, sys
