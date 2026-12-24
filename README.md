@@ -222,7 +222,7 @@ Recompilation and play leave the game folder unchanged; `--steamcmd` downloads o
   pets, and a whole Sim life (jobs, skills, ageing).
 - Compared with the original so far: the starting neighbourhood, the Newbie home by day and night, and a pool in
   Build/Buy. Expansion destinations, larger households, live swimming and night pool lighting haven't been compared.
-- The log in the data folder isn't rotated; delete it if it grows large.
+- With an app built from source, the log in the data folder isn't rotated; delete it if it grows large.
 
 ## Troubleshooting
 
